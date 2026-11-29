@@ -324,7 +324,9 @@ This copy does not hold what funground's own start loads (`micropip`, `fonttools
 
 ## Models (S-232)
 
-`ml.pose(cam)`, `ml.hand(cam)` and `ml.person(cam)` (the `funground-ml` package) find a body, a hand or the outline of a person. The sketch is the same file as on a computer
+`ml.pose(cam)`, `ml.hand(cam)` and `ml.person(cam)` (the `funground-ml` package) find a body, a hand or the outline of a person;
+`ml.words(mic)` hears the words in a phrase (S-249), `ml.sound(mic)` names a sound (S-250), and `ml.teach` and `ml.guess` learn
+pictures with a picture model (S-235). All seven run in the browser. The sketch is the same file as on a computer
 and has no `async`. Design: `docs/design/Web_Runner_Note.md` (Models) and `ML_Package_Note.md` in funground.
 
 - **The models worker.** `models-worker.js` is a module worker that `worker.js` starts the first time a sketch asks for a model, so a
@@ -344,6 +346,13 @@ and has no `async`. Design: `docs/design/Web_Runner_Note.md` (Models) and `ML_Pa
   read the kept copy, which is checked again when read. The first time, the sketch's output gets one line, the desktop's with the
   folder wording changed: `Downloading the pose model, 18 MB, once. After that the browser keeps a copy.` (`8 MB` for the hand.) With no connection and no copy, or a file that fails its check, the sketch gets one sentence
   (the desktop's, ending "after that the browser keeps a copy") and `None`.
+- **Asking first (S-364, D-184 b).** The models are large for a phone or a metered connection (pose 17.5 MB, hand 8.0, person 0.5,
+  words 41.8, sound 16.1, the picture models 10.0 or 24.4). With the runner option `askModels: true` (Play's preview sets it), a model
+  the browser has not stored is not fetched: `onModel` hears `{state: "asking", total}`, the sketch's requests for it wait unanswered
+  (so the model gives `None`, as during a download; other models go on), and nothing is downloaded until the page calls
+  `runner.allowModel(task)`. Then the download, the status messages and the kept copy are as above; a stored model is never asked
+  about. Without a yes, each new run asks again; a yes lasts while the page is open. Without the option the runner downloads at once.
+  Tested in Play's suite (`tools/test_editor.mjs` in funground-hq.github.io, checks 87 and 131), with small fake model files.
 - **On demand.** A sketch (or a `.py` file beside it) that contains `from funground import ml` makes `worker.js` install the
   `funground-ml` wheel (`runtime/wheels/funground_ml-*.whl`, pure Python, manifest role `funground-ml`), without its dependencies. No numpy, Pillow or onnxruntime is
   loaded in Python. `ON_DEMAND` has the entry (`wheels` and `matches`); `tools/check_on_demand.py` still checks the pygame list.

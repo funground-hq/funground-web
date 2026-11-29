@@ -6,7 +6,10 @@
 // milliseconds and runs here, beside the sketch, so it never holds up the sketch's step. Messages are like worker.js's.
 //
 //   worker.js -> here
-//     init   {onnxruntimeUrl, tableUrl, glueUrl}   where onnxruntime-web is (a folder), the table of model files (models.json) and models-glue.js
+//     init   {onnxruntimeUrl, tableUrl, glueUrl, ask}   where onnxruntime-web is (a folder), the table of model files (models.json) and
+//                                                  models-glue.js; with `ask` (S-364, D-184 b) a model the browser has not stored is not
+//                                                  downloaded until an `allow` for its task comes: its frames and phrases wait, unanswered
+//     allow  {task}                                the learner said yes to this task's download: it starts, and the waiting work goes on
 //     frame  {task, key, pixels, width, height, moving}   find the "pose", "hand" or "person" in these RGBA bytes (an ArrayBuffer, transferred);
 //                                                  `key` is the source they came from; `moving` is true for a camera's frame, false for a still
 //                                                  picture: only a camera's body is followed and steadied (S-328, as funground-ml does). For "picture_mobilenet" and "picture_dinov2" (S-235)
@@ -15,7 +18,8 @@
 //     phrase {task, key, rate, samples}            hear the "words" in this phrase, or name the "sound" in this window: `samples` is an
 //                                                  ArrayBuffer of float32 (mono, -1 to 1, transferred), `rate` how many a second; `key` is
 //                                                  the source they came from
-//     close  {}                                    the run ended: forget every source (the loaded models stay)
+//     close  {}                                    the run ended: forget every source and the work waiting for an `allow` (the
+//                                                  loaded models stay, and so does every yes)
 //
 //   here -> worker.js
 //     result      {task, key, points, score, width, height, scores}   "pose" and "hand": `points` is a Float64Array x0, y0, x1, y1, ... in
@@ -31,7 +35,8 @@
 //                                                  1 long, a Float32Array (its buffer is transferred); `key` is the job number sent
 //     say         {text}                           one line for the learner's output (the first download)
 //     model       {task, word, state, done, total, reason}   where a model is, for a page's status line: `word` is the learner's word
-//                                                  for it ("hand"). `state` is "downloading" (`done` of `total` bytes, at most four times a
+//                                                  for it ("hand"). `state` is "asking" (with `ask`: the files are not stored, `total` bytes would be
+//                                                  downloaded; nothing is fetched until `allow`), "downloading" (`done` of `total` bytes, at most four times a
 //                                                  second), "starting" (the files are here, the sessions are being made: seconds), "ready", or
 //                                                  "failed" (`reason` is the same sentence `unavailable` carries)
 //     unavailable {task, reason}                   the task cannot run (no connection for the download, a file that fails
@@ -55,6 +60,8 @@ const tasks = new Map();              // task -> Promise of the task's files (tw
 const finders = new Map();            // "task:key" -> that source's finder (it keeps the region to reuse or follow, and the filters that steady a body)
 const pictures = new Map();           // task -> that picture model, made once (it keeps nothing between pictures)
 let queue = Promise.resolve();        // frames are worked on one at a time, in the order they came
+const allowed = new Set();            // the tasks whose download the learner said yes to (with `ask`), for as long as this worker lives
+const held = new Map();               // task -> the frames and phrases waiting for that yes, in the order they came
 
 function init(message) {
   settings = message;
@@ -62,6 +69,7 @@ function init(message) {
 
 function close() {
   finders.clear();
+  held.clear();                       // the work of a run that ended; a new run asks again
   whisper = null;
   yamnet = null;
 }
@@ -154,6 +162,24 @@ async function modelBytes(model, cache, task, progress) {
   return bytes;
 }
 
+const modelsOf = (table, task) => table.tasks[task].map((name) => ({ name, ...table.models[name] }));
+
+/** The models of this list that Cache Storage has no copy of. */
+async function notStored(models, cache) {
+  const missing = [];
+  for (const model of models) if (!(await cache.match(model.url))) missing.push(model);
+  return missing;
+}
+
+/** With `ask`: the bytes this task would download before it can run, or 0 when it may go on (its files are stored, it is
+ *  already loading, or the learner said yes). */
+async function toAsk(task) {
+  if (!settings.ask || allowed.has(task) || tasks.has(task)) return 0;
+  const { table } = await library();
+  const missing = await notStored(modelsOf(table, task), await caches.open(CACHE));
+  return missing.reduce((sum, model) => sum + model.size, 0);
+}
+
 /** The files of a task, in the order of models.json: an ONNX file becomes a session (a detector and a landmark model, the one model
  *  of "person", the encoder and decoder of "words"), a JSON file (the words' token table) is parsed. The first
  *  time a file has to be downloaded, one line says so, as the desktop's does. */
@@ -161,10 +187,9 @@ function sessionsFor(task) {
   if (!tasks.has(task)) {
     const made = (async () => {
       const { ort, table } = await library();
-      const models = table.tasks[task].map((name) => ({ name, ...table.models[name] }));
+      const models = modelsOf(table, task);
       const cache = await caches.open(CACHE);
-      const missing = [];
-      for (const model of models) if (!(await cache.match(model.url))) missing.push(model);
+      const missing = await notStored(models, cache);
       const total = missing.reduce((sum, model) => sum + model.size, 0);
       let done = 0;
       let reported = 0;
@@ -273,11 +298,40 @@ function unavailable(task, error) {
   report(task, "failed", { reason });
 }
 
+// ---- asking first (S-364, D-184 b)
+
+// Work for a task whose files are not stored waits in `held` until the learner says yes; the first of it asks the page, once.
+// Nothing comes back for it meanwhile, so funground sends no more for that source and the model gives None, as it does while a
+// download runs. Other tasks go on.
+function take(message, work) {
+  queue = queue.then(async () => {
+    const { task } = message;
+    if (held.has(task)) return void held.get(task).push(message);
+    let total = 0;
+    try {
+      total = await toAsk(task);
+    } catch (error) {
+      return unavailable(task, error);    // models.json or Cache Storage could not be read
+    }
+    if (total === 0) return work(message);
+    held.set(task, [message]);
+    report(task, "asking", { done: 0, total });
+  });
+}
+
+function allow({ task }) {
+  allowed.add(task);
+  const waiting = held.get(task) ?? [];
+  held.delete(task);
+  for (const message of waiting) take(message, message.type === "phrase" ? hear : find);
+}
+
 const handlers = {
   init,
   close,
-  frame: (message) => { queue = queue.then(() => find(message)); },
-  phrase: (message) => { queue = queue.then(() => hear(message)); },
+  allow,
+  frame: (message) => take(message, find),
+  phrase: (message) => take(message, hear),
 };
 
 self.onmessage = (e) => handlers[e.data.type](e.data);

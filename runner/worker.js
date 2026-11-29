@@ -9,7 +9,8 @@
 //                                           is {worker, glue}, the addresses of models-worker.js and models-glue.js. `packages` (S-274):
 //                                           left out or ["funground"] installs funground; [] loads Pyodide alone (see "Pyodide alone").
 //                                           Pyodide packages and host wheels in `packages` are the host's (S-276, see "The host's packages");
-//                                           `install` is "on import" (default) or "at start"
+//                                           `install` is "on import" (default) or "at start". With `askModels` (S-364) a model the
+//                                           browser has not stored waits for `allow-model` before it downloads (see "models")
 //     run    {source, filename, width, height, scale, files, seed?, stdin?}   start the file; answers `started`. `files` maps a path
 //                                           to bytes: data beside the sketch, and other .py files it may import. `stdin` (S-272)
 //                                           is a list of strings, the lines input() and sys.stdin read in order
@@ -18,6 +19,8 @@
 //     microphone {samples}                  a Float32Array of mono samples (-1 to 1, 44 100 Hz) the microphone heard
 //     camera {pixels, width, height}        one camera frame: RGBA bytes (a Uint8ClampedArray whose buffer is transferred)
 //     camera-unavailable {reason}           the page could not open the camera; funground prints one line with the reason
+//     allow-model {task}                    with `askModels`: the learner said yes to this model's download (a `model` message
+//                                           with state "asking" asked); its files download and the sketch's requests are answered
 //     keep   {id, note}                     run funground's f.keep(note) for the run (S-226): studio/NNN.png, .py and .json in the
 //                                           run's folder, written before the answer; answers `kept`
 //     check  {source, filename, stdin?, files, tests}   run the file as plain Python, then each test (S-273, D-141 a); answers
@@ -142,6 +145,7 @@ let session = null;
 let runtimeFolder = null;               // {url, manifest} of the runtime folder (for wheels installed on demand)
 let onnxruntimeUrl = ONNXRUNTIME;
 let modelsScripts = null;               // {worker, glue}: where models-worker.js and models-glue.js are
+let askModels = false;                  // S-364: a model that is not stored waits for the page's yes
 let modelsWorker = null;                // started by the first request for a model
 const installed = new Set();            // wheels of our own already installed in this Python
 let sketchFile = "sketch.py";
@@ -247,7 +251,8 @@ function fetchUrl(address) {
 // run() still runs as a sketch, D-088), and an implicit library is there before the first line runs. And when it is loaded
 // every file goes through its Session. There is no plain-script path in a runner that has funground; a runner
 // without it has nothing but the plain path (plainRun). The two never mix in one worker.
-async function init({ runtimeUrl, pyodideUrl = PYODIDE, onnxruntimeUrl: onnxruntimeOption, modelsScripts: scripts, packages, install = "on import", interrupt }) {
+async function init({ runtimeUrl, pyodideUrl = PYODIDE, onnxruntimeUrl: onnxruntimeOption, modelsScripts: scripts, packages, install = "on import", interrupt, askModels: ask = false }) {
+  askModels = ask === true;
   withFunground = packages === undefined || packages.includes("funground");
   const runtime = new URL(runtimeUrl ?? "runtime/", import.meta.url);
   onnxruntimeUrl = onnxruntimeOption ?? ONNXRUNTIME;
@@ -920,7 +925,7 @@ function startModelsWorker() {
   modelsWorker.onerror = (e) => post({ type: "output", stream: "stderr", text: `The models worker failed to load: ${e.message}` });
   modelsWorker.postMessage({
     type: "init", onnxruntimeUrl,
-    tableUrl: new URL("models.json", runtimeFolder.url).href, glueUrl: modelsScripts.glue,
+    tableUrl: new URL("models.json", runtimeFolder.url).href, glueUrl: modelsScripts.glue, ask: askModels,
   });
 }
 
@@ -936,6 +941,11 @@ function postModelsRequest(command, fields) {
   }
   const pixels = new Uint8Array(request.pixels);                           // a copy that is ours to transfer
   modelsWorker.postMessage({ type: "frame", ...request, pixels: pixels.buffer }, [pixels.buffer]);
+}
+
+// The learner said yes to a model's download (S-364). Before any request there is no models worker and nothing waits.
+function allowModel({ task }) {
+  modelsWorker?.postMessage({ type: "allow", task });
 }
 
 function event({ kind, x, y, button, key, keyCode, delta }) {
@@ -1093,7 +1103,7 @@ function stop() {
   }
 }
 
-const handlers = { init, run, check, step, event, microphone, camera, "camera-unavailable": cameraUnavailable, keep, stop };
+const handlers = { init, run, check, step, event, microphone, camera, "camera-unavailable": cameraUnavailable, "allow-model": allowModel, keep, stop };
 
 self.onmessage = async (e) => {
   try {

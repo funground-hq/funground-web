@@ -41,9 +41,14 @@ const KEEP_WAIT_MS = 10000;                                       // how long ke
  *   (f.save, save_gif, a plain open() ...): new or changed since the run began (a file passed in `files` only when the sketch rewrites it). Called after the frame (or
  *   script, or stop) that wrote it, and again if the sketch writes it again. `name` is relative to the sketch's folder, `bytes` is
  *   the whole file and `type` its MIME type ("image/png", "application/pdf", "image/svg+xml", "image/gif", "video/mp4")
- * @param {(info: {task: string, word: string, state: "downloading" | "starting" | "ready" | "failed", done?: number, total?: number, reason?: string}) => void} [options.onModel]
+ * @param {(info: {task: string, word: string, state: "asking" | "downloading" | "starting" | "ready" | "failed", done?: number, total?: number, reason?: string}) => void} [options.onModel]
  *   where a model is, so a page can say why a sketch waits (S-307): `word` is the learner's word for it ("hand"); "downloading" has `done` of `total`
- *   bytes; "starting" is the seconds after the files are here; "failed" has `reason`, a plain sentence
+ *   bytes; "starting" is the seconds after the files are here; "failed" has `reason`, a plain sentence. "asking" (only with
+ *   `askModels`) has the `total` bytes the download would be
+ * @param {boolean} [options.askModels]  ask before a model downloads (S-364, D-184 b): when a sketch first wants a model the browser
+ *   has not stored, nothing is fetched; onModel hears "asking" with its size, and the model gives None until the page calls
+ *   `allowModel(task)` (the learner said yes). A stored model is never asked about. Each run asks again until a yes; a yes
+ *   lasts while the page is open. Default false: the model downloads at once, as before
  * @param {string | URL} [options.pyodideUrl]  the folder Pyodide loads from (default: jsDelivr, in worker.js)
  * @param {string | URL} [options.onnxruntimeUrl]  the folder onnxruntime-web loads from, for ml.pose() and ml.hand() (default: jsDelivr at one
  *   exact version, in worker.js). It holds ort.wasm.mjs and the .wasm file beside it
@@ -75,9 +80,9 @@ const KEEP_WAIT_MS = 10000;                                       // how long ke
  * @param {(info: {open: boolean, focus?: object | null}) => void} [options.onCamera]  for a host with a focus control (D-155): called
  *   when the camera opens ({open: true, focus}) and closes ({open: false}); `focus` is null when the camera offers none, else
  *   {modes, distance: {min, max, step} | null, mode, value}. Set the focus with `cameraFocus`
- * @returns {Promise<{info: object, run: Function, check: Function, stop: Function, keep: Function, running: boolean}>}
+ * @returns {Promise<{info: object, run: Function, check: Function, stop: Function, keep: Function, allowModel: Function, running: boolean}>}
  */
-export async function createRunner({ canvas, output, baseUrl = new URL("./", import.meta.url), prewarm = true, onFrame, onFinish, onRestart, onSound, onFile, onModel, pyodideUrl, onnxruntimeUrl: onnxruntimeOption, runtimeUrl: runtimeOption, packages, install, spare = false, reuse = false, microphoneRefusal = null, cameraRefusal = null, fit = "cover", onCamera }) {
+export async function createRunner({ canvas, output, baseUrl = new URL("./", import.meta.url), prewarm = true, onFrame, onFinish, onRestart, onSound, onFile, onModel, pyodideUrl, onnxruntimeUrl: onnxruntimeOption, runtimeUrl: runtimeOption, packages, install, spare = false, reuse = false, microphoneRefusal = null, cameraRefusal = null, fit = "cover", onCamera, askModels = false }) {
   // S-274, S-276, D-144 e: what `packages` and `install` may hold. Checked first, before anything is made.
   const hostPackages = checkedPackages(packages, install, baseUrl);
   const write = outputWriter(output);
@@ -141,7 +146,7 @@ export async function createRunner({ canvas, output, baseUrl = new URL("./", imp
       };
     });
     slot.ready.catch(() => {});                                    // reported where it is awaited
-    created.postMessage({ type: "init", runtimeUrl, pyodideUrl: pyodide, onnxruntimeUrl: onnxruntime, modelsScripts, packages: hostPackages, install, interrupt: interrupt?.buffer });
+    created.postMessage({ type: "init", runtimeUrl, pyodideUrl: pyodide, onnxruntimeUrl: onnxruntime, modelsScripts, packages: hostPackages, install, interrupt: interrupt?.buffer, askModels: askModels === true });
     console.debug("runner: worker started");
     return slot;
   }
@@ -346,6 +351,7 @@ export async function createRunner({ canvas, output, baseUrl = new URL("./", imp
     audioState: () => audio.state(),     // sound unlocked? what each voice is doing? microphone open? (for tests and tools)
     cameraState: () => camera.state(),   // the camera open, and wanted by the sketch? (for tests and tools)
     cameraFocus: (setting) => camera.focus(setting),   // {mode: "auto"} or {mode: "manual", distance}: a promise of the focus now in use, or null (D-155)
+    allowModel: (task) => { if (run) worker.worker.postMessage({ type: "allow-model", task }); },   // with askModels: the learner said yes (S-364)
     get running() { return run !== null; },
   };
 }
