@@ -28,6 +28,10 @@
 //                                           names, `output` (what the file printed) and `source`. Not a sketch: no Session
 //     stop                                  end the run (the sketch's finish() runs), so the worker can run another file;
 //                                           answers `stopped`. Used by runner.js's `reuse` option (D-083)
+//     serial {action, ...}                  a USB board (S-343): the page's status, or bytes the board sent; see serial.js.
+//                                           `run` carries the page's last status as `board`; `init` has `serialScript`, serial.js's address
+//
+//   (worker -> page `serial` {action: "open" | "write" | "close", ...}: a sketch's stand-in for pyserial wants the board; serial.js)
 //
 //   worker -> page
 //     ready    {versions, capabilities, timings, resources, fonts}   everything is installed and checked; capabilities is
@@ -251,8 +255,9 @@ function fetchUrl(address) {
 // run() still runs as a sketch, D-088), and an implicit library is there before the first line runs. And when it is loaded
 // every file goes through its Session. There is no plain-script path in a runner that has funground; a runner
 // without it has nothing but the plain path (plainRun). The two never mix in one worker.
-async function init({ runtimeUrl, pyodideUrl = PYODIDE, onnxruntimeUrl: onnxruntimeOption, modelsScripts: scripts, packages, install = "on import", interrupt, askModels: ask = false }) {
+async function init({ runtimeUrl, pyodideUrl = PYODIDE, onnxruntimeUrl: onnxruntimeOption, modelsScripts: scripts, serialScript: serialAddress, packages, install = "on import", interrupt, askModels: ask = false }) {
   askModels = ask === true;
+  serialScript = serialAddress ?? new URL("serial.js", import.meta.url).href;
   withFunground = packages === undefined || packages.includes("funground");
   const runtime = new URL(runtimeUrl ?? "runtime/", import.meta.url);
   onnxruntimeUrl = onnxruntimeOption ?? ONNXRUNTIME;
@@ -785,8 +790,9 @@ function startRunFolder(files) {
   }
 }
 
-async function run({ source, filename, width, height, scale, files, seed, stdin }) {
+async function run({ source, filename, width, height, scale, files, seed, stdin, board: boardStatus }) {
   sketchFile = filename;
+  board?.reset();
   setInputLines(stdin);                                                    // this run's lines, or none (a reused worker forgets the last run's)
   known = new Map();
   startRunFolder(files);
@@ -794,6 +800,7 @@ async function run({ source, filename, width, height, scale, files, seed, stdin 
                                                                            // a passed-in file too once the sketch rewrites it (a kept take.gif, S-221)
   const sources = pythonSources(source, files);
   await loadForSources(sources);                                           // the host's packages the code imports (S-276)
+  await boardFor(sources, boardStatus);                                    // `import serial`: the browser's stand-in for pyserial (S-343)
   if (!withFunground) return plainRun({ source, filename, width, height });
   const needed = neededFor(sources);
   await py.loadPackage(needed.packages, { messageCallback: console.log, errorCallback: console.error });   // none for most sketches
@@ -1103,7 +1110,28 @@ function stop() {
   }
 }
 
-const handlers = { init, run, check, step, event, microphone, camera, "camera-unavailable": cameraUnavailable, "allow-model": allowModel, keep, stop };
+// ---- a USB board (S-343): serial.js is loaded, and its `serial` module installed, only when a run imports `serial` and this
+// Python has no real pyserial (Pyodide never has). The page's status comes with each run; its bytes come as `serial` messages.
+
+let serialScript = null;                // serial.js's address (init)
+let board = null;                       // serial.js's board, once a run has wanted it
+
+async function boardFor(sources, status) {
+  if (!board && !sources.some((source) => /\bserial\b/.test(source))) return;
+  if (!board) {
+    const serial = await import(serialScript);
+    if (!serial.importsSerial(sources) || py.pyimport("importlib.util").find_spec("serial")) return;
+    board = serial.createBoard(post);
+    board.install(py);
+  }
+  if (status) board.message({ action: "status", ...status });
+}
+
+function serialMessage(message) {
+  board?.message(message);
+}
+
+const handlers = { init, run, check, step, event, microphone, camera, "camera-unavailable": cameraUnavailable, "allow-model": allowModel, keep, stop, serial: serialMessage };
 
 self.onmessage = async (e) => {
   try {

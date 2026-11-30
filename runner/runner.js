@@ -80,9 +80,12 @@ const KEEP_WAIT_MS = 10000;                                       // how long ke
  * @param {(info: {open: boolean, focus?: object | null}) => void} [options.onCamera]  for a host with a focus control (D-155): called
  *   when the camera opens ({open: true, focus}) and closes ({open: false}); `focus` is null when the camera offers none, else
  *   {modes, distance: {min, max, step} | null, mode, value}. Set the focus with `cameraFocus`
- * @returns {Promise<{info: object, run: Function, check: Function, stop: Function, keep: Function, allowModel: Function, running: boolean}>}
+ * @param {(message: {type: "serial", action: "open" | "write" | "close", baudrate?: number, bytes?: Uint8Array}) => void} [options.onSerial]
+ *   a USB board (S-343): a sketch that imports `serial` gets a stand-in for pyserial (serial.js), and what it asks of the board comes
+ *   here; the page opens the port (Web Serial needs its click) and answers with `serial()`. Without it, Serial() raises SerialException
+ * @returns {Promise<{info: object, run: Function, check: Function, stop: Function, keep: Function, allowModel: Function, serial: Function, running: boolean}>}
  */
-export async function createRunner({ canvas, output, baseUrl = new URL("./", import.meta.url), prewarm = true, onFrame, onFinish, onRestart, onSound, onFile, onModel, pyodideUrl, onnxruntimeUrl: onnxruntimeOption, runtimeUrl: runtimeOption, packages, install, spare = false, reuse = false, microphoneRefusal = null, cameraRefusal = null, fit = "cover", onCamera, askModels = false }) {
+export async function createRunner({ canvas, output, baseUrl = new URL("./", import.meta.url), prewarm = true, onFrame, onFinish, onRestart, onSound, onFile, onModel, pyodideUrl, onnxruntimeUrl: onnxruntimeOption, runtimeUrl: runtimeOption, packages, install, spare = false, reuse = false, microphoneRefusal = null, cameraRefusal = null, fit = "cover", onCamera, askModels = false, onSerial }) {
   // S-274, S-276, D-144 e: what `packages` and `install` may hold. Checked first, before anything is made.
   const hostPackages = checkedPackages(packages, install, baseUrl);
   const write = outputWriter(output);
@@ -116,6 +119,7 @@ export async function createRunner({ canvas, output, baseUrl = new URL("./", imp
   let scale = 1;                         // backing pixels per logical pixel (devicePixelRatio when the run began)
   let frames = 0;
   let keeps = 0;                         // numbers the keep requests (S-226)
+  let board = null;                      // the page's last {available, reason} for a USB board (S-343), sent with each run
   const keeping = new Map();             // request number -> what to do with the worker's answer
   if (canvas.tabIndex < 0) canvas.tabIndex = 0;                    // a canvas takes the keyboard only if it can be focused
 
@@ -146,7 +150,7 @@ export async function createRunner({ canvas, output, baseUrl = new URL("./", imp
       };
     });
     slot.ready.catch(() => {});                                    // reported where it is awaited
-    created.postMessage({ type: "init", runtimeUrl, pyodideUrl: pyodide, onnxruntimeUrl: onnxruntime, modelsScripts, packages: hostPackages, install, interrupt: interrupt?.buffer, askModels: askModels === true });
+    created.postMessage({ type: "init", runtimeUrl, pyodideUrl: pyodide, onnxruntimeUrl: onnxruntime, modelsScripts, serialScript: new URL("serial.js", baseUrl).href, packages: hostPackages, install, interrupt: interrupt?.buffer, askModels: askModels === true });
     console.debug("runner: worker started");
     return slot;
   }
@@ -230,6 +234,7 @@ export async function createRunner({ canvas, output, baseUrl = new URL("./", imp
       case "microphone": audio.microphoneCommand(message); break;
       case "camera": if (run) camera.command(message); break;
       case "started": started(message); break;
+      case "serial": if (run) onSerial?.(message); break;
       case "checked": if (run?.check) { run.resolve({ tests: message.tests, output: message.output, error: message.error }); finish("ended"); } break;     // a stopped check's answer is dropped
       case "stepped": if (run) { run.waiting = false; if (!message.running) finish("ended"); } break;
     }
@@ -270,7 +275,7 @@ export async function createRunner({ canvas, output, baseUrl = new URL("./", imp
     frames = 0;
     return new Promise((resolve) => {
       run = { resolve, waiting: false, animation: 0 };
-      worker.worker.postMessage({ type: "run", source, filename, width: logical.width, height: logical.height, scale, files, seed, stdin });
+      worker.worker.postMessage({ type: "run", source, filename, width: logical.width, height: logical.height, scale, files, seed, stdin, board });
     });
   }
 
@@ -352,6 +357,11 @@ export async function createRunner({ canvas, output, baseUrl = new URL("./", imp
     cameraState: () => camera.state(),   // the camera open, and wanted by the sketch? (for tests and tools)
     cameraFocus: (setting) => camera.focus(setting),   // {mode: "auto"} or {mode: "manual", distance}: a promise of the focus now in use, or null (D-155)
     allowModel: (task) => { if (run) worker.worker.postMessage({ type: "allow-model", task }); },   // with askModels: the learner said yes (S-364)
+    // A USB board (S-343): {action: "status", available, reason} (kept, and sent with every run) or {action: "data", bytes} (see serial.js)
+    serial: (message) => {
+      if (message?.action === "status") board = { available: message.available === true, reason: String(message.reason ?? "") };
+      if (run) worker.worker.postMessage({ ...message, type: "serial" });
+    },
     get running() { return run !== null; },
   };
 }

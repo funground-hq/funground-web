@@ -394,6 +394,23 @@ Beyond that, listen for: a delay between a key press and its sound (Web Audio ad
 desktop); crackling while a sketch draws heavily (the worker makes the samples and the page plays them, so heavy
 drawing should not touch the audio); and a microphone that comes back out of the speakers (it must not).
 
+## A USB board (S-343)
+
+funground has no hardware commands. A sketch written for the desktop talks to a board with pyserial (`import serial`,
+`serial.Serial(PORT, 115200)`, `link.write(b"...")`), and in the runner the same code runs unchanged: when a run's code
+imports `serial` and Python has no real pyserial (Pyodide never has), `serial.js` installs a small stand-in as the module
+`serial`: `Serial(port=None, baudrate=9600, timeout=None, **settings)` (the port name is ignored: the learner picks the board
+in the browser), `write(bytes)` (returns the count), `readline()`, `read(size)`, `in_waiting`, `reset_input_buffer()`,
+`close()`, `is_open`, `with`, and `SerialException`. Reading never waits, because a frame cannot pause for the page:
+`readline()` gives a whole line when the board has sent one and `b""` otherwise, whatever the timeout.
+
+Web Serial needs a click on the page, so the runner never opens a port. The page passes `onSerial` and answers with
+`runner.serial(message)` (messages in `serial.js`): `{action: "status", available, reason}` once (kept, sent with every run),
+then `{action: "data", bytes}` as the board sends. Writes come to `onSerial` as `{action: "write", bytes}` whether or not
+the port is open yet, so the page queues them. A page that says nothing makes `Serial()` raise `SerialException("This page
+cannot reach a USB board.")`, so the sketch's own `except` branch runs. Play (funground-hq.github.io, `play/board.js`) is
+one such page: it shows a Connect bar and opens the port in Chrome or Edge on a computer.
+
 ## Demo, tests
 
 - `runner/demo.html`: serve the repository with `tools/serve.py` (the venv's Python) and open `/runner/demo.html`.
