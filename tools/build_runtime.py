@@ -16,7 +16,7 @@ Standard library only; nothing is installed. It writes, under runner/runtime/ (g
     completions.json  the checkout's funground/completions.json (names, signatures, colours and option words), role
                    "completions": the VS Code extension's suggestions (S-205) are made from it, so they always match the
                    funground this runtime runs
-    examples/      the checkout's gallery, Session 1 and course examples, with an index.json, for demo.html and Play
+    examples/      the checkout's gallery, Session 1, course and lesson examples, with an index.json, for demo.html and Play
     wheels/funground_ml-*.whl  funground-ml (S-232), built from the checkout's ml/ folder: pure Python, role "funground-ml".
                    worker.js installs it, without its dependencies, only for a sketch that imports ml (ON_DEMAND)
     models.json    the model files funground-ml uses (address, size, SHA-256, and which two make each task), written from
@@ -65,7 +65,7 @@ DEPENDENCIES = {
 ZIP_TIME = (2026, 1, 1, 0, 0, 0)                               # fixed, so the same source gives the same wheel
 FONT_SUFFIXES = (".ttf", ".otf", ".ttc")                       # the bundled fonts: left out of the wheel, served from fonts/
 FONT_URL_SUFFIX = ".bin"                                       # a neutral file type, not .ttf
-EXAMPLE_FOLDERS = ("gallery", "session1", "course")            # under <funground>/examples/ (course: S-216)
+EXAMPLE_FOLDERS = ("gallery", "session1", "course", "lessons")   # under <funground>/examples/ (course: S-216; lessons: S-402)
 
 
 # ---- downloads
