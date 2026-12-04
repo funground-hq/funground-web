@@ -1,4 +1,4 @@
-r"""Test ml.pose(), ml.hand(), ml.person(), ml.words(), ml.sound(), ml.teach() and ml.guess() in the browser runner, in headless Chrome (stories S-232, S-233, S-234, S-250, S-235).
+r"""Test ml.pose(), ml.hand(), ml.hands(), ml.person(), ml.words(), ml.sound(), ml.teach() and ml.guess() in the browser runner, in headless Chrome (stories S-232, S-233, S-234, S-250, S-235).
 
     C:\Projects\playground\.venv\Scripts\python.exe tools/test_models.py --ml-python <python with funground-ml> [--funground C:\Projects\playground] [--live]
 
@@ -12,6 +12,10 @@ the browser it runs in the runner, which passes the same picture to onnxruntime-
 back; the sketch prints every point too. The test passes when a body and a hand are found in both and every point is within
 5 px of the desktop's (S-231 measured 4.65 px for the body and 2.17 px for the hand with another resampling; the crop here is
 the same as Pillow's, so the difference is much smaller).
+
+Both hands (S-330): tests/runner/models_hands_sketch.py runs ml.hands() on one picture with a hand on each side (the middle of
+standing_woman_640.jpg and its mirror image, made by two_hands_png() as funground-ml's own test makes it). Both must find two hands,
+left to right, and every point of each must be within 5 px of the desktop's.
 
 The person (S-233) is a mask, not points. tests/runner/models_person_sketch.py cuts the person out of standing_woman_640.jpg and prints
 the picture's alpha plane (one byte for each pixel). The two planes must agree: the mean absolute difference at most ALPHA_MEAN_BOUND
@@ -77,6 +81,7 @@ from __future__ import annotations
 import argparse
 import base64
 import importlib.util
+import io
 import json
 import math
 import os
@@ -135,6 +140,58 @@ def desktop_teach(ml_python: str, funground: Path, hf_dir: Path, model: str) -> 
     if found is None:
         raise SystemExit(f"the desktop taught nothing with {model} (exit {done.returncode}): {done.stdout[-500:]} {done.stderr[-800:]}")
     return found
+
+
+HANDS_PHOTO = "two_hands.png"        # made by two_hands_png(): standing_woman_640.jpg's middle and its mirror image
+
+
+def two_hands_png(data: Path) -> bytes:
+    """A 640 x 480 picture with a hand on each side, for ml.hands(): the middle of the woman's photograph (320 x 480, at its
+    own size: her hands are small) and its mirror image beside it, as funground-ml's test_models.py makes it."""
+    from PIL import Image
+
+    middle = Image.open(data / PHOTOS["hand"]).convert("RGB").crop((160, 240, 480, 720))
+    both = Image.new("RGB", (640, 480))
+    both.paste(middle, (0, 0))
+    both.paste(middle.transpose(Image.Transpose.FLIP_LEFT_RIGHT), (320, 0))
+    out = io.BytesIO()
+    both.save(out, "PNG")
+    return out.getvalue()
+
+
+def hands_text() -> str:
+    return f"PHOTO = {HANDS_PHOTO!r}\n" + (SKETCHES / "models_hands_sketch.py").read_text(encoding="utf-8")
+
+
+def desktop_hands(ml_python: str, funground: Path, hf_dir: Path) -> dict:
+    """Run the hands sketch on the desktop (python sketch.py, headless, onnxruntime) and return the hands it printed."""
+    with tempfile.TemporaryDirectory(prefix="models_desktop_") as folder:
+        folder = Path(folder)
+        (folder / "sketch.py").write_text(hands_text() + "\nf.run()\n", encoding="utf-8")
+        (folder / HANDS_PHOTO).write_bytes(two_hands_png(funground / "ml" / "tests" / "data"))
+        env = dict(os.environ, FUNGROUND_HEADLESS="1", FUNGROUND_ML_MODELS=str(hf_dir))
+        done = subprocess.run([ml_python, "sketch.py"], cwd=folder, env=env, capture_output=True, text=True, timeout=600)
+    found = parse_json_line(done.stdout.splitlines(), "hands")
+    if found is None or len(found["hands"]) != 2:
+        raise SystemExit(f"the desktop did not find two hands (exit {done.returncode}): {done.stdout[-500:]} {done.stderr[-800:]}")
+    return found
+
+
+def problems_hands(result: dict, desktop: dict) -> tuple[list[str], dict]:
+    """The browser must find the same two hands, left to right, each point within TOLERANCE_PX of the desktop's."""
+    out = [f"error: {result['error']}"] if "error" in result else []
+    out += stderr_problems(result)
+    found = parse_json_line(stdout_lines(result), "hands")
+    if found is None or len(found["hands"]) != 2:
+        out.append(f"the browser did not find two hands: {found}")
+        return out, {}
+    numbers = [compare("hand", mine, theirs) for mine, theirs in zip(desktop["hands"], found["hands"])]
+    for side, hand in zip(("left", "right"), numbers):
+        if "problem" in hand:
+            out.append(f"the {side} hand: {hand['problem']}")
+        elif hand["max_px"] > TOLERANCE_PX:
+            out.append(f"the {side} hand differs from the desktop's by {hand['max_px']} px at {hand['worst']} (the limit is {TOLERANCE_PX})")
+    return out, {"left": numbers[0], "right": numbers[1]}
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -324,6 +381,8 @@ def cases(data: Path) -> list[dict]:
     return [
         case("pose", "models_sketch.py", "pose", points, clear_cache=True),
         case("hand", "models_sketch.py", "hand", points),
+        {"id": "hands", "source": hands_text(), "files": {HANDS_PHOTO: base64.b64encode(two_hands_png(data)).decode()},
+         "until_output": "^hands ", "wait_s": 240},
         case("pose from the copy", "models_sketch.py", "pose", points, hf="offline"),
         case("person", "models_person_sketch.py", "person", "^alpha "),
         case("mask time", "models_mask_time_sketch.py", "person", "^mask to person", files=False),
@@ -646,6 +705,8 @@ def main() -> int:
 
     desktop = {task: desktop_points(args.ml_python, args.funground, hf_dir, task) for task in ("pose", "hand")}
     print("desktop:", {task: f"score {found['score']}, {len(found['points'])} points" for task, found in desktop.items()}, flush=True)
+    desktop_two = desktop_hands(args.ml_python, args.funground, hf_dir) if args.only is None or args.only in "hands" else None
+    print("desktop hands:", desktop_two and [hand["score"] for hand in desktop_two["hands"]], flush=True)
     desktop_person = desktop_alpha(args.ml_python, args.funground, hf_dir)
     print("desktop person:", f"{desktop_person['width']} x {desktop_person['height']}", flush=True)
 
@@ -680,6 +741,9 @@ def main() -> int:
     if "hand" in results:
         found, summary["hand"] = problems_download(results["hand"], "hand", desktop["hand"])
         check("hand", found)
+    if "hands" in results:
+        found, summary["hands"] = problems_hands(results["hands"], desktop_two)
+        check("hands", found)
     if "pose from the copy" in results:
         found, summary["pose from the copy"] = problems_copy(results["pose from the copy"], desktop["pose"])
         check("pose from the copy", found)
@@ -726,7 +790,7 @@ def main() -> int:
     summary["speed"] = speeds
     summary["hosts"] = hosts_seen
     summary["failures"] = sorted(set(failures))
-    (out / "models_report.json").write_text(json.dumps({"summary": summary, "report": report, "desktop": desktop, "desktop_words": desktop_heard, "desktop_sound": desktop_named, "desktop_teach": desktop_taught,
+    (out / "models_report.json").write_text(json.dumps({"summary": summary, "report": report, "desktop": desktop, "desktop_hands": desktop_two, "desktop_words": desktop_heard, "desktop_sound": desktop_named, "desktop_teach": desktop_taught,
                                                         "desktop_person": {k: v for k, v in desktop_person.items() if k != "plane"}}, indent=1),
                                             encoding="utf-8")
     print(json.dumps(summary, indent=1))

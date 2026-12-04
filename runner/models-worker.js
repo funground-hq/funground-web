@@ -7,7 +7,7 @@
 //
 //   worker.js -> here
 //     init   {onnxruntimeUrl, tableUrl, glueUrl}   where onnxruntime-web is (a folder), the table of model files (models.json) and models-glue.js
-//     frame  {task, key, pixels, width, height}    find the "pose", "hand" or "person" in these RGBA bytes (an ArrayBuffer, transferred);
+//     frame  {task, key, pixels, width, height}    find the "pose", "hand", "hands" or "person" in these RGBA bytes (an ArrayBuffer, transferred);
 //                                                  `key` is the source they came from. For "picture_mobilenet" and "picture_dinov2" (S-235)
 //                                                  the pixels are one picture to turn into a vector, and `key` is a job number, not a
 //                                                  source: many may be in flight, each is answered, in order
@@ -19,6 +19,9 @@
 //   here -> worker.js
 //     result      {task, key, points, score, width, height}   "pose" and "hand": `points` is a Float64Array x0, y0, x1, y1, ... in
 //                                                  the picture's pixels (its buffer is transferred), or null when nobody is there
+//     result      {task: "hands", key, hands, width, height}   "hands" (S-330, up to two hands, with the files of "hand"): `hands` is a
+//                                                  list of {points, score} ordered by the wrist's x, each `points` a Float64Array of 42
+//                                                  values (its buffer is transferred); [] when no hand is there
 //     result      {task, key, mask, maskWidth, maskHeight, width, height}   "person": `mask` is a Uint8Array of the mask's own
 //                                                  size (256 x 256, its buffer is transferred): 0 is not the person, 255 is
 //     result      {task: "words", key, text, score}   the words heard ("" for none) and the mean probability of the pieces chosen
@@ -155,6 +158,7 @@ async function modelBytes(model, cache, task, progress) {
  *  of "person", the encoder and decoder of "words"), a JSON file (the words' token table) is parsed. The first
  *  time a file has to be downloaded, one line says so, as the desktop's does. */
 function sessionsFor(task) {
+  if (task === "hands") return sessionsFor("hand");       // "hands" uses the files of "hand": one download, one pair of sessions
   if (!tasks.has(task)) {
     const made = (async () => {
       const { ort, table } = await library();
@@ -212,6 +216,10 @@ async function find({ task, key, pixels, width, height }) {
       post({ type: "result", task, key, mask, maskWidth, maskHeight, width, height }, [mask.buffer]);
       return;
     }
+    if (task === "hands") {
+      post({ type: "result", task, key, hands: found, width, height }, found.map((hand) => hand.points.buffer));
+      return;
+    }
     const points = found === null ? null : found.points;
     post({ type: "result", task, key, points, score: found === null ? 0 : found.score, width, height }, points ? [points.buffer] : []);
   } catch (error) {
@@ -258,7 +266,8 @@ async function hear({ task, key, rate, samples }) {
 // Our own sentences ("ml.pose(): ...") are for the learner as they are; anything else (the library failed to load, a model
 // file would not open) is made into one.
 function errorSentence(task, error) {
-  const text = String(error?.message ?? error);
+  let text = String(error?.message ?? error);
+  if (task === "hands") text = text.replace(/^ml\.hand\(\)/, "ml.hands()");   // the download is the hand model's, the call was ml.hands()
   return text.startsWith(`ml.${call(task)}()`) ? text : `ml.${call(task)}(): the browser could not run the ${says[task] ?? task} model (${short(error)}).`;
 }
 

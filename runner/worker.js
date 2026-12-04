@@ -627,6 +627,15 @@ def push_models(session, task, key, points, score, width, height):
         flat.frombytes(points.to_bytes())
     session.push_models(task, key, flat, score, width, height)
 
+def push_models_hands(session, task, key, points, scores, width, height):
+    """Hand the hands found in a picture from the page to the session: points is a Float64Array of 42 numbers for each hand, hand
+    after hand; scores a Float64Array with one score for each hand (none for no hand)."""
+    flat = array("d")
+    flat.frombytes(points.to_bytes())
+    marks = array("d")
+    marks.frombytes(scores.to_bytes())
+    session.push_models_hands(task, key, flat, marks, width, height)
+
 def push_models_mask(session, task, key, mask, mask_width, mask_height, width, height):
     """Hand the person's mask from the page to the session: mask is a Uint8Array of mask_width * mask_height bytes (to_bytes copies it once)."""
     session.push_models_mask(task, key, mask.to_bytes(), mask_width, mask_height, width, height)
@@ -891,6 +900,13 @@ function startModelsWorker() {
         if (session) py.globals.get("push_models_sound")(session, message.task, message.key, message.scores);
       } else if (message.type === "result" && message.task === "words") {
         if (session) py.globals.get("push_models_words")(session, message.task, message.key, message.text, message.score);
+      } else if (message.type === "result" && message.task === "hands") {
+        if (session) {
+          const points = new Float64Array(message.hands.length * 42);                // the hands' points, hand after hand
+          message.hands.forEach((hand, n) => points.set(hand.points, n * 42));
+          const scores = Float64Array.from(message.hands, (hand) => hand.score);
+          py.globals.get("push_models_hands")(session, message.task, message.key, points, scores, message.width, message.height);
+        }
       } else if (message.type === "result" && message.mask) {
         if (session) py.globals.get("push_models_mask")(session, message.task, message.key, message.mask, message.maskWidth, message.maskHeight, message.width, message.height);
       } else if (message.type === "result") {

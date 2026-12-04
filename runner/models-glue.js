@@ -139,12 +139,8 @@ function toTensor(pixels, size, { centred = false, channelsFirst = false } = {})
 
 const run = (ort, session, data, dims) => session.run({ [session.inputNames[0]]: new ort.Tensor("float32", data, dims) });
 
-/**
- * The detector's best detection in the picture, or null when its best score is under DETECTOR_MIN_SCORE. Only the best
- * detection is used (one body, one hand), so there is no non-maximum suppression. Returns {box, keyPoints}: the box is
- * [centre x, centre y, width, height] and each key point [x, y], in picture pixels.
- */
-export async function detect(ort, session, picture, spec) {
+/** The detector run on a picture: the score of every anchor, the box and key points of every anchor, and the crop that was made. */
+async function runDetector(ort, session, picture, spec) {
   const crop = letterbox(picture, spec.size);
   const dims = spec.channelsFirst ? [1, 3, spec.size, spec.size] : [1, spec.size, spec.size, 3];
   const outputs = await run(ort, session, toTensor(crop.pixels, spec.size, spec), dims);
@@ -152,10 +148,11 @@ export async function detect(ort, session, picture, spec) {
   // same in every file, so they are told apart by their shape.
   const [scoreTensor, regressionTensor] = session.outputNames.map((name) => outputs[name])
     .sort((p, q) => p.dims[p.dims.length - 1] - q.dims[q.dims.length - 1]);
-  const scores = scoreTensor.data, regressions = regressionTensor.data, anchor = anchorsOf(spec);
-  let best = 0;
-  for (let i = 1; i < scores.length; i++) if (scores[i] > scores[best]) best = i;
-  if (sigmoid(scores[best]) < DETECTOR_MIN_SCORE) return null;
+  return { scores: scoreTensor.data, regressions: regressionTensor.data, anchor: anchorsOf(spec), crop };
+}
+
+/** The detection of one anchor: {box, keyPoints}, the box [centre x, centre y, width, height] and each key point [x, y], in picture pixels. */
+function decode({ scores, regressions, anchor, crop }, spec, best) {
   const perAnchor = regressions.length / scores.length;       // the box centre, the box size, then the key points: x, y pairs
   const row = (n) => [regressions[best * perAnchor + 2 * n], regressions[best * perAnchor + 2 * n + 1]];
   const inPicture = (n) => {
@@ -169,6 +166,63 @@ export async function detect(ort, session, picture, spec) {
   for (let n = 0; n < spec.keyPoints; n++) keyPoints.push([mapped[2 * n], mapped[2 * n + 1]]);
   const [width, height] = row(1);
   return { box: [centreX, centreY, Math.abs(width) * crop.scale, Math.abs(height) * crop.scale], keyPoints };
+}
+
+/**
+ * The detector's best detection in the picture, or null when its best score is under DETECTOR_MIN_SCORE. Only the best
+ * detection is used (one body, one hand), so there is no non-maximum suppression (`detectAll` has it). Returns {box, keyPoints}:
+ * the box is [centre x, centre y, width, height] and each key point [x, y], in picture pixels.
+ */
+export async function detect(ort, session, picture, spec) {
+  const output = await runDetector(ort, session, picture, spec);
+  const { scores } = output;
+  let best = 0;
+  for (let i = 1; i < scores.length; i++) if (scores[i] > scores[best]) best = i;
+  if (sigmoid(scores[best]) < DETECTOR_MIN_SCORE) return null;
+  return decode(output, spec, best);
+}
+
+/** How much of two boxes [centre x, centre y, width, height] is shared: the area they have in common over the area of both. */
+export function boxOverlap([ax, ay, aw, ah], [bx, by, bw, bh]) {
+  const across = Math.min(ax + aw / 2, bx + bw / 2) - Math.max(ax - aw / 2, bx - bw / 2);
+  const down = Math.min(ay + ah / 2, by + bh / 2) - Math.max(ay - ah / 2, by - bh / 2);
+  if (across <= 0 || down <= 0) return 0;
+  const shared = across * down;
+  return shared / (aw * ah + bw * bh - shared);
+}
+
+export const MOST_HANDS = 2;               // "hands" finds at most this many hands (S-330)
+export const HAND_OVERLAP = 0.3;           // two palm detections whose boxes overlap more than this are the same hand
+
+/**
+ * The anchors worth keeping: every anchor whose sigmoid score reaches DETECTOR_MIN_SCORE, best first, dropped when its box
+ * overlaps (boxOverlap) a kept one by more than `overlap`, at most `most`. `scores` are the raw scores of the anchors,
+ * `boxes(i)` gives anchor i's box. Returns the anchor numbers.
+ */
+export function suppress(scores, boxes, most = MOST_HANDS, overlap = HAND_OVERLAP) {
+  const order = [];
+  for (let i = 0; i < scores.length; i++) if (sigmoid(scores[i]) >= DETECTOR_MIN_SCORE) order.push(i);
+  order.sort((p, q) => scores[q] - scores[p] || p - q);
+  const kept = [], keptBoxes = [];
+  for (const i of order) {
+    if (kept.length >= most) break;
+    const box = boxes(i);
+    if (keptBoxes.some((other) => boxOverlap(box, other) > overlap)) continue;
+    kept.push(i);
+    keptBoxes.push(box);
+  }
+  return kept;
+}
+
+/** Every detection of the detector worth keeping (see `suppress`), best first, a list of {box, keyPoints}; empty for nothing. */
+export async function detectAll(ort, session, picture, spec, most = MOST_HANDS, overlap = HAND_OVERLAP) {
+  const output = await runDetector(ort, session, picture, spec);
+  const decoded = new Map();
+  const detection = (i) => {
+    if (!decoded.has(i)) decoded.set(i, decode(output, spec, i));
+    return decoded.get(i);
+  };
+  return suppress(output.scores, (i) => detection(i).box, most, overlap).map(detection);
 }
 
 // ---- the landmark models
@@ -344,12 +398,22 @@ const TASKS = {
  * One source's finder for a task, made from the task's sessions (the order of `tasks` in models.json): it keeps that
  * source's state and shares the sessions. `find(picture)` gives
  *   "pose" and "hand": {points, score} (points flat, in the picture's pixels) or null when nobody is there;
+ *   "hands" (S-330, with the two files of "hand"): a list of {points, score}, up to two hands, by wrist x, empty for none;
  *   "person": {mask, maskWidth, maskHeight}, never null (the model always gives a mask).
  */
 export function createFinder(task, ort, sessions) {
   if (task === "person") return { find: (picture) => personMask(ort, sessions[0], picture) };
   const [detectorSession, landmarkSession] = sessions;
-  const { detector, region, landmarks } = TASKS[task];
+  const { detector, region, landmarks } = TASKS[task === "hands" ? "hand" : task];
+  if (task === "hands") {
+    const hands = new HandsTracker();
+    return {
+      find: (picture) => hands.find(
+        picture.width, picture.height,
+        async () => (await detectAll(ort, detectorSession, picture, detector)).map(region),
+        (found) => landmarks(ort, landmarkSession, picture, found)),
+    };
+  }
   const tracker = new Tracker();
   return {
     find: (picture) => tracker.find(
@@ -360,6 +424,97 @@ export function createFinder(task, ort, sessions) {
       },
       (found) => landmarks(ort, landmarkSession, picture, found)),
   };
+}
+
+// ---- two hands (story S-330)
+
+const bounds = (points) => {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (let i = 0; i < points.length; i += 2) {
+    left = Math.min(left, points[i]); right = Math.max(right, points[i]);
+    top = Math.min(top, points[i + 1]); bottom = Math.max(bottom, points[i + 1]);
+  }
+  return { left, top, right, bottom };
+};
+
+/** A hand's size: the mean of the sides of its points' bounding box. */
+export const handSize = (points) => {
+  const { left, top, right, bottom } = bounds(points);
+  return (right - left + bottom - top) / 2;
+};
+
+/** Of two hands whose wrists (point 0) are closer than half the larger hand's size, the one with the lower score goes. */
+export function withoutDuplicates(hands) {
+  const gone = new Set();
+  for (let i = 0; i < hands.length; i++) {
+    for (let j = i + 1; j < hands.length; j++) {
+      if (gone.has(i) || gone.has(j)) continue;
+      const p = hands[i].points, q = hands[j].points;
+      if (Math.hypot(p[0] - q[0], p[1] - q[1]) < Math.max(handSize(p), handSize(q)) / 2) gone.add(hands[i].score >= hands[j].score ? j : i);
+    }
+  }
+  return hands.filter((_, i) => !gone.has(i));
+}
+
+/**
+ * Up to two hands in each picture of one source, with two trackers (the single-hand rule of `Tracker` for each).
+ * `find(width, height, detectRegions, landmarks)`: `detectRegions()` gives the regions (each [box, ...]) of up to two palm
+ * detections, `landmarks(region)` the {points, score} of a region or null. Returns [{points, score}] by wrist x; the
+ * landmarks give null under HAND_MIN_SCORE, so no hand under it is given.
+ *   a. each tracker that can reuse its region runs the landmarks in it and keeps the hand if it scored REUSE_MIN_SCORE;
+ *   b. with fewer than two kept, the detector looks for up to two, and the landmarks run for each detection that is not a kept
+ *      hand (its box centre is not inside a kept hand's bounding box); a hand that scored REUSE_MIN_SCORE takes a free tracker;
+ *   c. duplicates go (withoutDuplicates); d. the rest are sorted by wrist x. A tracker whose hand was not found forgets.
+ */
+export class HandsTracker {
+  constructor(most = MOST_HANDS) {
+    this.trackers = Array.from({ length: most }, () => new Tracker());
+    this.size = null;
+  }
+
+  async find(width, height, detectRegions, landmarks) {
+    if (this.size?.[0] !== width || this.size?.[1] !== height) {
+      for (const tracker of this.trackers) tracker.forget();
+      this.size = [width, height];
+    }
+    const kept = [];                                          // {points, score, tracker (null when the hand takes none)}
+    for (const tracker of this.trackers) {
+      if (!tracker.canReuse()) { tracker.forget(); continue; }
+      const found = await landmarks(tracker.region);
+      if (found !== null && found.score >= REUSE_MIN_SCORE) {
+        tracker.reused++;
+        kept.push({ ...found, tracker });
+      } else {
+        tracker.forget();
+      }
+    }
+    if (kept.length < this.trackers.length) {
+      const free = this.trackers.filter((tracker) => !kept.some((hand) => hand.tracker === tracker));
+      for (const region of await detectRegions()) {
+        if (kept.length >= this.trackers.length) break;
+        const [centreX, centreY] = region[0];
+        const known = kept.some((hand) => {
+          const { left, top, right, bottom } = bounds(hand.points);
+          return centreX >= left && centreX <= right && centreY >= top && centreY <= bottom;
+        });
+        if (known) continue;
+        const found = await landmarks(region);
+        if (found === null) continue;
+        let tracker = null;
+        if (found.score >= REUSE_MIN_SCORE) {
+          tracker = free.shift();
+          tracker.region = region;
+          tracker.reused = 0;
+        }
+        kept.push({ ...found, tracker });
+      }
+    }
+    const hands = withoutDuplicates(kept);
+    for (const hand of kept) if (!hands.includes(hand)) hand.tracker?.forget();
+    return hands
+      .sort((p, q) => p.points[0] - q.points[0])
+      .map(({ points, score }) => ({ points, score }));
+  }
 }
 
 // ---- the words: Whisper tiny.en (story S-234)
