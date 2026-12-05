@@ -1,6 +1,7 @@
 // The models worker (stories S-232, S-233, S-234, docs/design/Web_Runner_Note.md in funground): finds a body, a hand or the outline of a
-// person in a picture, the words in a phrase of sound, the name of a sound and the vector of a picture, with onnxruntime-web, so that
-// ml.pose(cam), ml.hand(cam), ml.person(cam), ml.words(mic), ml.sound(mic), and ml.teach and ml.guess work in a page.
+// person in a picture, the words in a phrase of sound, the name of a sound, the vector of a picture and the scores of a doodle, with
+// onnxruntime-web, so that ml.pose(cam), ml.hand(cam), ml.person(cam), ml.words(mic), ml.sound(mic), ml.teach, ml.guess and
+// ml.doodle work in a page.
 //
 // worker.js (the one that runs Python) starts this worker the first time a sketch asks for a model. Inference takes tens of
 // milliseconds and runs here, beside the sketch, so it never holds up the sketch's step. Messages are like worker.js's.
@@ -31,6 +32,8 @@
 //     result      {task: "words", key, text, score}   the words heard ("" for none) and the mean probability of the pieces chosen
 //     result      {task: "sound", key, scores}      the 521 scores of the sound model, a Float32Array (its buffer is transferred): the mean
 //                                                  over the windows of the sound. The names are chosen in Python, not here
+//     result      {task: "doodle", key, scores}     the doodle model's 15 scores for the picture, a Float32Array (its buffer
+//                                                  is transferred), or 15 zeros when nothing is drawn (S-414). The answer is chosen in Python
 //     result      {task, key, vector}                  "picture_mobilenet" and "picture_dinov2": the picture's vector, 1,280 or 384 numbers made
 //                                                  1 long, a Float32Array (its buffer is transferred); `key` is the job number sent
 //     say         {text}                           one line for the learner's output (the first download)
@@ -229,6 +232,7 @@ function sessionsFor(task) {
 
 async function find({ task, key, pixels, width, height, moving = false }) {
   if (PICTURES.includes(task)) return vector({ task, key, pixels, width, height });
+  if (task === "doodle") return doodle({ task, key, pixels, width, height });
   try {
     const { ort, glue } = await library();
     const sessions = await sessionsFor(task);
@@ -257,6 +261,20 @@ async function vector({ task, key, pixels, width, height }) {
     if (!pictures.has(task)) pictures.set(task, glue.createPicture(ort, files, task));
     const numbers = await pictures.get(task).vector({ rgba: new Uint8Array(pixels), width, height });
     post({ type: "result", task, key, vector: numbers }, [numbers.buffer]);
+  } catch (error) {
+    unavailable(task, error);
+  }
+}
+
+/** A doodle's 15 scores, for ml.doodle. The model keeps nothing between pictures. */
+let doodler = null;
+
+async function doodle({ task, key, pixels, width, height }) {
+  try {
+    const { ort, glue } = await library();
+    doodler ??= glue.createDoodle(ort, await sessionsFor(task));
+    const scores = await doodler.scores({ rgba: new Uint8Array(pixels), width, height });
+    post({ type: "result", task, key, scores }, [scores.buffer]);
   } catch (error) {
     unavailable(task, error);
   }

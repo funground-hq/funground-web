@@ -851,3 +851,86 @@ export function createPicture(ort, [session], task) {
     },
   };
 }
+
+// ---- a doodle (S-414): the 28 x 28 drawing the doodle model reads, and its 15 scores
+
+// The same numbers and steps as funground-ml's _doodle.py, whose text explains them: the two must give the same drawing.
+export const DOODLE_SIZE = 28;           // the model reads a drawing 28 x 28 pixels
+export const DOODLE_FIT = 24;            // the drawing's longer side takes this many of them
+export const DOODLE_INK = 0.2;           // a pixel darker than this belongs to the drawing's box
+export const DOODLE_THINGS = 15;         // the model's scores, one for each thing it knows
+
+/**
+ * The model's input for a picture: a Float32Array of 28 x 28 (0 paper to 1 ink), or null when nothing is drawn. The steps of
+ * _doodle.py's `ink_picture`: ink is darkness, turned round when most of the picture is ink; the box of the pixels with ink over
+ * DOODLE_INK is fitted so its longer side is DOODLE_FIT pixels, in the middle; each model pixel is the most ink of its step x step
+ * points; then the larger of itself and half the mean of its four neighbours. The sums are in the same order as numpy's.
+ */
+export function doodleTensor({ rgba, width, height }) {
+  const count = width * height, ink = new Float64Array(count);
+  let sum = 0;
+  for (let i = 0; i < count; i++) {
+    ink[i] = 1 - (0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2]) / 255;
+    sum += ink[i];
+  }
+  if (sum / count > 0.5) for (let i = 0; i < count; i++) ink[i] = 1 - ink[i];
+  let left = width, right = -1, top = height, bottom = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (ink[y * width + x] > DOODLE_INK) {
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    }
+  }
+  if (right < 0) return null;
+  right += 1;
+  bottom += 1;
+  const cell = Math.max(right - left, bottom - top) / DOODLE_FIT, step = Math.max(1, Math.ceil(cell));
+  const points = DOODLE_SIZE * step, middleX = (left + right) / 2, middleY = (top + bottom) / 2;
+  const xs = new Int32Array(points), ys = new Int32Array(points);
+  for (let j = 0; j < points; j++) {
+    const offset = (j + 0.5) / step - DOODLE_SIZE / 2;
+    xs[j] = Math.floor(middleX + offset * cell);
+    ys[j] = Math.floor(middleY + offset * cell);
+  }
+  const most = new Float64Array(DOODLE_SIZE * DOODLE_SIZE);
+  for (let j = 0; j < points; j++) {
+    const y = ys[j];
+    if (y < 0 || y >= height) continue;                  // a point outside the picture has no ink
+    const row = Math.floor(j / step) * DOODLE_SIZE;
+    for (let i = 0; i < points; i++) {
+      const x = xs[i];
+      if (x < 0 || x >= width) continue;
+      const value = ink[y * width + x], at = row + Math.floor(i / step);
+      if (value > most[at]) most[at] = value;
+    }
+  }
+  const at = (y, x) => (y < 0 || y >= DOODLE_SIZE || x < 0 || x >= DOODLE_SIZE ? 0 : most[y * DOODLE_SIZE + x]);
+  const drawing = new Float32Array(DOODLE_SIZE * DOODLE_SIZE);
+  for (let y = 0; y < DOODLE_SIZE; y++) {
+    for (let x = 0; x < DOODLE_SIZE; x++) {
+      const neighbours = (at(y - 1, x) + at(y + 1, x) + at(y, x - 1) + at(y, x + 1)) / 4;
+      drawing[y * DOODLE_SIZE + x] = Math.max(most[y * DOODLE_SIZE + x], 0.5 * neighbours);
+    }
+  }
+  return drawing;
+}
+
+/**
+ * The doodle model from its session (the one file of "doodle" in models.json). `scores(picture)` gives a Float32Array of the
+ * model's 15 scores (output 0, row 0), or 15 zeros when nothing is drawn: the Python side chooses the answer.
+ */
+export function createDoodle(ort, [session]) {
+  return {
+    async scores(picture) {
+      const drawing = doodleTensor(picture);
+      if (drawing === null) return new Float32Array(DOODLE_THINGS);
+      const input = new ort.Tensor("float32", drawing, [1, 1, DOODLE_SIZE, DOODLE_SIZE]);
+      const output = (await session.run({ [session.inputNames[0]]: input }))[session.outputNames[0]];
+      return Float32Array.from(output.data.subarray(0, DOODLE_THINGS));
+    },
+  };
+}

@@ -654,6 +654,10 @@ def push_models_sound(session, task, key, scores):
     """Hand the sound model's 521 scores (a Float32Array) from the page to the session, as float32 bytes."""
     session.push_models_sound(task, key, scores.to_bytes())
 
+def push_models_scores(session, task, key, scores):
+    """Hand a model's scores (a Float32Array: the doodle model's 15, S-414) from the page to the session, as float32 bytes."""
+    session.push_models_scores(task, key, scores.to_bytes())
+
 def push_models_vector(session, task, key, vector):
     """Hand a picture's vector (a Float32Array, for ml.teach and ml.guess) from the page to the session, as float32 bytes."""
     session.push_models_vector(task, key, vector.to_bytes())
@@ -902,6 +906,8 @@ function startModelsWorker() {
     try {
       if (message.type === "result" && message.vector) {
         if (session) py.globals.get("push_models_vector")(session, message.task, message.key, message.vector);
+      } else if (message.type === "result" && message.task === "doodle") {
+        if (session) py.globals.get("push_models_scores")(session, message.task, message.key, message.scores);
       } else if (message.type === "result" && message.task === "sound") {
         if (session) py.globals.get("push_models_sound")(session, message.task, message.key, message.scores);
       } else if (message.type === "result" && message.task === "words") {
