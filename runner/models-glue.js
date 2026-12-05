@@ -859,14 +859,18 @@ export const DOODLE_SIZE = 28;           // the model reads a drawing 28 x 28 pi
 export const DOODLE_FIT = 24;            // the drawing's longer side takes this many of them
 export const DOODLE_INK = 0.2;           // a pixel darker than this belongs to the drawing's box
 export const DOODLE_THINGS = 15;         // the model's scores, one for each thing it knows
+// PROVISIONAL (spike 39, twist 3): the shape model and the name ml.shape wait for the maintainer's decision.
+export const SHAPE_FIT = 27;             // the shape model (9 shapes) reads its drawing's longer side at 27 pixels, not 24
+export const SHAPE_THINGS = 9;           // the shape model's scores
 
 /**
- * The model's input for a picture: a Float32Array of 28 x 28 (0 paper to 1 ink), or null when nothing is drawn. The steps of
+ * The model's input for a picture: a Float32Array of 28 x 28 (0 paper to 1 ink), or null when nothing is drawn. `fit` is how many
+ * pixels the drawing's longer side takes (24 for the doodle model, SHAPE_FIT for the shape model). The steps of
  * _doodle.py's `ink_picture`: ink is darkness, turned round when most of the picture is ink; the box of the pixels with ink over
- * DOODLE_INK is fitted so its longer side is DOODLE_FIT pixels, in the middle; each model pixel is the most ink of its step x step
+ * DOODLE_INK is fitted so its longer side is `fit` pixels, in the middle; each model pixel is the most ink of its step x step
  * points; then the larger of itself and half the mean of its four neighbours. The sums are in the same order as numpy's.
  */
-export function doodleTensor({ rgba, width, height }) {
+export function doodleTensor({ rgba, width, height }, fit = DOODLE_FIT) {
   const count = width * height, ink = new Float64Array(count);
   let sum = 0;
   for (let i = 0; i < count; i++) {
@@ -888,7 +892,7 @@ export function doodleTensor({ rgba, width, height }) {
   if (right < 0) return null;
   right += 1;
   bottom += 1;
-  const cell = Math.max(right - left, bottom - top) / DOODLE_FIT, step = Math.max(1, Math.ceil(cell));
+  const cell = Math.max(right - left, bottom - top) / fit, step = Math.max(1, Math.ceil(cell));
   const points = DOODLE_SIZE * step, middleX = (left + right) / 2, middleY = (top + bottom) / 2;
   const xs = new Int32Array(points), ys = new Int32Array(points);
   for (let j = 0; j < points; j++) {
@@ -931,6 +935,23 @@ export function createDoodle(ort, [session]) {
       const input = new ort.Tensor("float32", drawing, [1, 1, DOODLE_SIZE, DOODLE_SIZE]);
       const output = (await session.run({ [session.inputNames[0]]: input }))[session.outputNames[0]];
       return Float32Array.from(output.data.subarray(0, DOODLE_THINGS));
+    },
+  };
+}
+
+/**
+ * PROVISIONAL (spike 39, twist 3): the shape model and the name ml.shape wait for the maintainer's decision.
+ * The shape model from its session (the one file of "shape" in models.json). Like createDoodle, with the drawing fitted at
+ * SHAPE_FIT and 9 scores.
+ */
+export function createShape(ort, [session]) {
+  return {
+    async scores(picture) {
+      const drawing = doodleTensor(picture, SHAPE_FIT);
+      if (drawing === null) return new Float32Array(SHAPE_THINGS);
+      const input = new ort.Tensor("float32", drawing, [1, 1, DOODLE_SIZE, DOODLE_SIZE]);
+      const output = (await session.run({ [session.inputNames[0]]: input }))[session.outputNames[0]];
+      return Float32Array.from(output.data.subarray(0, SHAPE_THINGS));
     },
   };
 }

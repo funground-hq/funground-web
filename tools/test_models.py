@@ -1,4 +1,4 @@
-r"""Test ml.pose(), ml.hand(), ml.person(), ml.words(), ml.sound(), ml.teach(), ml.guess() and ml.doodle() in the browser runner, in headless Chrome (stories S-232, S-233, S-234, S-250, S-235, S-414).
+r"""Test ml.pose(), ml.hand(), ml.person(), ml.words(), ml.sound(), ml.teach(), ml.guess(), ml.doodle() and ml.shape() (provisional) in the browser runner, in headless Chrome (stories S-232, S-233, S-234, S-250, S-235, S-414).
 
     C:\Projects\playground\.venv\Scripts\python.exe tools/test_models.py --ml-python <python with funground-ml> [--funground C:\Projects\playground] [--live]
 
@@ -121,8 +121,8 @@ FOLLOW_PHOTO = "standing_woman_640.jpg"
 FOLLOW = {"frames": 24, "shift": 3, "left": 20, "width": 740, "height": 960}      # the photograph moves 3 px a picture on a black canvas
 FOLLOW_JUMP_BOUND_PX = 0.5                           # the most the browser's mean jump may differ from the desktop's, for each of the two sequences
 PHOTOS = {"pose": "gandhi_london_rain.jpg", "hand": "standing_woman_640.jpg", "person": "standing_woman_640.jpg", "words": "tts.wav"}
-SIZE_MB = {"pose": 18, "hand": 8, "person": 1, "words": 42, "sound": 16, "doodle": 2}
-FILES = {"pose": 2, "hand": 2, "person": 1, "words": 3, "sound": 1, "doodle": 1}          # model files a task downloads
+SIZE_MB = {"pose": 18, "hand": 8, "person": 1, "words": 42, "sound": 16, "doodle": 2, "shape": 2}
+FILES = {"pose": 2, "hand": 2, "person": 1, "words": 3, "sound": 1, "doodle": 1, "shape": 1}          # model files a task downloads
 TEACH_PHOTOS = {"gandhi": "gandhi_london_rain.jpg", "woman": "standing_woman_640.jpg"}      # name -> file, in ml/tests/data
 TEACH_MODELS = {"mobilenet": 10, "dinov2": 24}       # the model the sketch asks for -> the MB its download line says
 VECTOR_COSINE_BOUND = 0.99                           # the least cosine between the browser's vector and the desktop's
@@ -299,37 +299,37 @@ def desktop_sound(ml_python: str, funground: Path, hf_dir: Path) -> list[dict]:
     return found
 
 
-def desktop_doodle(ml_python: str, hf_dir: Path) -> list[dict]:
-    """Run the doodle sketch on the desktop (python sketch.py, headless: funground-ml's _doodle.py) and return what it printed."""
+def desktop_doodle(ml_python: str, hf_dir: Path, task: str = "doodle") -> list[dict]:
+    """Run the doodle (or, PROVISIONAL, shape) sketch on the desktop (python sketch.py, headless: funground-ml's _doodle.py) and return what it printed."""
     with tempfile.TemporaryDirectory(prefix="models_desktop_") as folder:
         folder = Path(folder)
-        (folder / "sketch.py").write_text((SKETCHES / "models_doodle_sketch.py").read_text(encoding="utf-8") + "\nf.run()\n", encoding="utf-8")
+        (folder / "sketch.py").write_text((SKETCHES / f"models_{task}_sketch.py").read_text(encoding="utf-8") + "\nf.run()\n", encoding="utf-8")
         env = dict(os.environ, FUNGROUND_HEADLESS="1", FUNGROUND_ML_MODELS=str(hf_dir))
         done = subprocess.run([ml_python, "sketch.py"], cwd=folder, env=env, capture_output=True, text=True, timeout=600)
-    found = parse_doodles(done.stdout.splitlines())
+    found = parse_doodles(done.stdout.splitlines(), task)
     if len(found) != DOODLES:
         raise SystemExit(f"the desktop named {len(found)} of {DOODLES} drawings (exit {done.returncode}): {done.stdout[-500:]} {done.stderr[-800:]}")
     return found
 
 
-def parse_doodles(lines: list[str]) -> list[dict]:
-    """The objects the doodle sketch printed after "doodle ", one for each drawing that was named."""
-    return [json.loads(m.group(1)) for m in (re.match(r"^doodle (\{.*\})", line) for line in lines) if m]
+def parse_doodles(lines: list[str], task: str = "doodle") -> list[dict]:
+    """The objects the doodle (or shape) sketch printed after "doodle " ("shape "), one for each drawing that was named."""
+    return [json.loads(m.group(1)) for m in (re.match(rf"^{task} (\{{.*\}})", line) for line in lines) if m]
 
 
-def problems_doodle(result: dict, desktop: list[dict]) -> tuple[list[str], dict]:
+def problems_doodle(result: dict, desktop: list[dict], task: str = "doodle") -> tuple[list[str], dict]:
     """Play names each drawing as the desktop does, with the same next things (those scored at least NAME_FLOOR) in the same order; the largest score difference is
     reported (the page's drawing is the desktop's to the bit, spike 38, but onnxruntime-web's sums are not bit for bit)."""
     out = [f"error: {result['error']}"] if "error" in result else []
     out += stderr_problems(result)
     lines = stdout_lines(result)
-    line = DOWNLOAD_LINE.format(task="doodle", mb=SIZE_MB["doodle"])
+    line = DOWNLOAD_LINE.format(task=task, mb=SIZE_MB[task])
     if lines.count(line) != 1:
         out.append(f"expected the line {line!r} exactly once, got {[l for l in lines if 'Downloading' in l]}")
     asked = model_requests(result)
-    if len(asked) != FILES["doodle"] or any(r["status"] != 200 for r in asked):
-        out.append(f"expected {FILES['doodle']} good request to the model site, got {asked}")
-    found = {row["drawing"]: row for row in parse_doodles(lines)}
+    if len(asked) != FILES[task] or any(r["status"] != 200 for r in asked):
+        out.append(f"expected {FILES[task]} good request to the model site, got {asked}")
+    found = {row["drawing"]: row for row in parse_doodles(lines, task)}
     worst, rows = 0.0, []
     for row in desktop:
         other = found.get(row["drawing"])
@@ -442,6 +442,9 @@ def cases(data: Path) -> list[dict]:
          "until_output": "^microphone ", "wait_s": 120},
         {"id": "doodle", "source": (SKETCHES / "models_doodle_sketch.py").read_text(encoding="utf-8"), "files": {},
          "until_output": "^doodles ", "wait_s": 240, "clear_cache": True},
+        # PROVISIONAL (spike 39, twist 3): the shape model and the name ml.shape wait for the maintainer's decision.
+        {"id": "shape", "source": (SKETCHES / "models_shape_sketch.py").read_text(encoding="utf-8"), "files": {},
+         "until_output": "^shapes ", "wait_s": 240, "clear_cache": True},
         teach_case("mobilenet", clear_cache=True),
         teach_case("dinov2", clear_cache=True),
         case("no connection and no copy", "models_sketch.py", "pose", "could not download", hf="offline", clear_cache=True),
@@ -819,6 +822,10 @@ def main() -> int:
     if desktop_doodled:
         print("desktop doodle:", [(row["drawing"], row["name"], [g["name"] for g in row["next"]]) for row in desktop_doodled], flush=True)
 
+    desktop_shaped = desktop_doodle(args.ml_python, hf_dir, "shape") if args.only is None or args.only in "shape" else None
+    if desktop_shaped:
+        print("desktop shape:", [(row["drawing"], row["name"], [g["name"] for g in row["next"]]) for row in desktop_shaped], flush=True)
+
     desktop_taught = {model: desktop_teach(args.ml_python, args.funground, hf_dir, model) for model in TEACH_MODELS if args.only is None or args.only in f"teach {model}"}
     print("desktop teach:", {model: (found["guesses"], len(found["vector"])) for model, found in desktop_taught.items()}, flush=True)
 
@@ -861,6 +868,9 @@ def main() -> int:
     if "doodle" in results:
         found, summary["doodle"] = problems_doodle(results["doodle"], desktop_doodled)
         check("doodle", found)
+    if "shape" in results:
+        found, summary["shape"] = problems_doodle(results["shape"], desktop_shaped, "shape")
+        check("shape", found)
     for model in TEACH_MODELS:
         if f"teach {model}" in results:
             found, summary[f"teach {model}"] = problems_teach(results[f"teach {model}"], model, desktop_taught[model])

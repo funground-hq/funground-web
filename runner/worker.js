@@ -906,7 +906,7 @@ function startModelsWorker() {
     try {
       if (message.type === "result" && message.vector) {
         if (session) py.globals.get("push_models_vector")(session, message.task, message.key, message.vector);
-      } else if (message.type === "result" && message.task === "doodle") {
+      } else if (message.type === "result" && (message.task === "doodle" || message.task === "shape")) {
         if (session) py.globals.get("push_models_scores")(session, message.task, message.key, message.scores);
       } else if (message.type === "result" && message.task === "sound") {
         if (session) py.globals.get("push_models_sound")(session, message.task, message.key, message.scores);
