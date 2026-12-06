@@ -1,4 +1,4 @@
-r"""Test ml.pose(), ml.hand(), ml.person(), ml.words(), ml.sound(), ml.teach() and ml.guess() in the browser runner, in headless Chrome (stories S-232, S-233, S-234, S-250, S-235).
+r"""Test ml.pose(), ml.hand(), ml.person(), ml.words(), ml.sound(), ml.teach(), ml.guess(), ml.doodle() and ml.doodle_shape() in the browser runner, in headless Chrome (stories S-232, S-233, S-234, S-250, S-235, S-414).
 
     C:\Projects\playground\.venv\Scripts\python.exe tools/test_models.py --ml-python <python with funground-ml> [--funground C:\Projects\playground] [--live]
 
@@ -40,6 +40,12 @@ microphone (a beep every second) and needs answers to come; its names are report
 can play the desktop). What this does not test: a real microphone.
 The recordings go through sound.load() (S-259), so this also checks that a file read in a page has the desktop's samples: the files are
 at 16 kHz, and the sound model tells the two apart when they differ.
+
+A doodle (S-414) is a picture turned into 15 scores. tests/runner/models_doodle_sketch.py draws a clock, a ladder and a mountain on
+pictures of their own and prints ml.doodle(picture, k=3) for each; on the desktop that runs funground-ml's _doodle.py (numpy and
+onnxruntime), in the browser the models worker makes the same 28 x 28 drawing in JavaScript and sends the 15 scores back; the choosing
+is the same Python in both. The test passes when every drawing gets the same three names in the same order on both sides; the largest
+score difference is reported, not bounded. The model is not published yet, so this case always uses the copy in ml/tests/.models/.
 
 Teaching (S-235) is a picture turned into a vector, with MobileNetV4-small and with DINOv2-small. tests/runner/models_teach_sketch.py teaches
 two photographs of ml/tests/data (gandhi_london_rain.jpg as "gandhi", standing_woman_640.jpg as "woman") with ml.teach, asks ml.guess for each
@@ -115,8 +121,8 @@ FOLLOW_PHOTO = "standing_woman_640.jpg"
 FOLLOW = {"frames": 24, "shift": 3, "left": 20, "width": 740, "height": 960}      # the photograph moves 3 px a picture on a black canvas
 FOLLOW_JUMP_BOUND_PX = 0.5                           # the most the browser's mean jump may differ from the desktop's, for each of the two sequences
 PHOTOS = {"pose": "gandhi_london_rain.jpg", "hand": "standing_woman_640.jpg", "person": "standing_woman_640.jpg", "words": "tts.wav"}
-SIZE_MB = {"pose": 18, "hand": 8, "person": 1, "words": 42, "sound": 16}
-FILES = {"pose": 2, "hand": 2, "person": 1, "words": 3, "sound": 1}          # model files a task downloads
+SIZE_MB = {"pose": 18, "hand": 8, "person": 1, "words": 42, "sound": 16, "doodle": 2, "doodle_shape": 1}
+FILES = {"pose": 2, "hand": 2, "person": 1, "words": 3, "sound": 1, "doodle": 1, "doodle_shape": 1}          # model files a task downloads
 TEACH_PHOTOS = {"gandhi": "gandhi_london_rain.jpg", "woman": "standing_woman_640.jpg"}      # name -> file, in ml/tests/data
 TEACH_MODELS = {"mobilenet": 10, "dinov2": 24}       # the model the sketch asks for -> the MB its download line says
 VECTOR_COSINE_BOUND = 0.99                           # the least cosine between the browser's vector and the desktop's
@@ -125,7 +131,10 @@ ALPHA_SHARE_LEVEL = 32                               # a pixel counts as differe
 ALPHA_SHARE_BOUND = 0.01                             # ... and at most this share of the pixels may count
 MASK_TIME_BOUND_MS = 15.0                            # Python's share of ml.person in a page, for 640 x 480
 DOWNLOAD_LINE = "Downloading the {task} model, {mb} MB, once. After that the browser keeps a copy."
+SAYS = {"doodle_shape": "shape"}           # the word a task goes by in the download line (models.json "says")
 SOUND_CLIPS = ("tts.wav", "whistle.wav", "clapping.wav")      # in ml/tests/data
+DOODLES = 3                                                    # the drawings models_doodle_sketch.py names
+NAME_FLOOR = 0.01                                              # a doodle's next name is compared when its score is at least this
 ORT_FOLDER = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/"
 
 
@@ -291,6 +300,56 @@ def desktop_sound(ml_python: str, funground: Path, hf_dir: Path) -> list[dict]:
     return found
 
 
+def desktop_doodle(ml_python: str, hf_dir: Path, task: str = "doodle") -> list[dict]:
+    """Run the doodle (or doodle_shape) sketch on the desktop (python sketch.py, headless: funground-ml's _doodle.py) and return what it printed."""
+    with tempfile.TemporaryDirectory(prefix="models_desktop_") as folder:
+        folder = Path(folder)
+        (folder / "sketch.py").write_text((SKETCHES / f"models_{task}_sketch.py").read_text(encoding="utf-8") + "\nf.run()\n", encoding="utf-8")
+        env = dict(os.environ, FUNGROUND_HEADLESS="1", FUNGROUND_ML_MODELS=str(hf_dir))
+        done = subprocess.run([ml_python, "sketch.py"], cwd=folder, env=env, capture_output=True, text=True, timeout=600)
+    found = parse_doodles(done.stdout.splitlines(), task)
+    if len(found) != DOODLES:
+        raise SystemExit(f"the desktop named {len(found)} of {DOODLES} drawings (exit {done.returncode}): {done.stdout[-500:]} {done.stderr[-800:]}")
+    return found
+
+
+def parse_doodles(lines: list[str], task: str = "doodle") -> list[dict]:
+    """The objects the doodle (or doodle_shape) sketch printed after "doodle " ("doodle_shape "), one for each drawing that was named."""
+    return [json.loads(m.group(1)) for m in (re.match(rf"^{task} (\{{.*\}})", line) for line in lines) if m]
+
+
+def problems_doodle(result: dict, desktop: list[dict], task: str = "doodle") -> tuple[list[str], dict]:
+    """Play names each drawing as the desktop does, with the same next things (those scored at least NAME_FLOOR) in the same order; the largest score difference is
+    reported (the page's drawing is the desktop's to the bit, spike 38, but onnxruntime-web's sums are not bit for bit)."""
+    out = [f"error: {result['error']}"] if "error" in result else []
+    out += stderr_problems(result)
+    lines = stdout_lines(result)
+    line = DOWNLOAD_LINE.format(task=SAYS.get(task, task), mb=SIZE_MB[task])
+    if lines.count(line) != 1:
+        out.append(f"expected the line {line!r} exactly once, got {[l for l in lines if 'Downloading' in l]}")
+    asked = model_requests(result)
+    if len(asked) != FILES[task] or any(r["status"] != 200 for r in asked):
+        out.append(f"expected {FILES[task]} good request to the model site, got {asked}")
+    found = {row["drawing"]: row for row in parse_doodles(lines, task)}
+    worst, rows = 0.0, []
+    for row in desktop:
+        other = found.get(row["drawing"])
+        if other is None:
+            out.append(f"Play did not name the {row['drawing']}: {lines[-3:]}")
+            continue
+        # The first name, and every next name the model gives at least NAME_FLOOR: names below it are near-ties at 0 whose order
+        # the browser's arithmetic may swap.
+        names = lambda r: [r["name"]] + [g["name"] for g in r["next"] if g["score"] >= NAME_FLOOR]
+        if names(row) != names(other):
+            out.append(f"{row['drawing']}: desktop {names(row)}, Play {names(other)}")
+        if row.get("seen") != other.get("seen"):            # guess.drawing (spike 39): the page's 28 x 28 is the desktop's to the bit
+            out.append(f"{row['drawing']}: guess.drawing desktop {row.get('seen')}, Play {other.get('seen')}")
+        scores = lambda r: [r["score"]] + [g["score"] for g in r["next"]]
+        worst = max([worst] + [abs(a - b) for a, b in zip(scores(row), scores(other))])
+        rows.append({"drawing": row["drawing"], "name": other["name"], "first_wait_seconds": other["wait"]})
+    return out, {"drawings": rows, "largest_score_difference": round(worst, 6)}
+
+
 def compare_sound(desktop: list[dict], play: list[dict]) -> dict:
     """For each recording: the names on both sides, whether the name and the next names are the same, and the score difference."""
     rows, worst = [], 0.0
@@ -384,6 +443,11 @@ def cases(data: Path) -> list[dict]:
         sound_case("sound from the copy", data, hf="offline"),
         {"id": "sound microphone", "source": (SKETCHES / "models_microphone_sketch.py").read_text(encoding="utf-8"), "files": {},
          "until_output": "^microphone ", "wait_s": 120},
+        {"id": "doodle", "source": (SKETCHES / "models_doodle_sketch.py").read_text(encoding="utf-8"), "files": {},
+         "until_output": "^doodles ", "wait_s": 240, "clear_cache": True},
+        # Spike 39, twist 3: ml.doodle_shape, with the shape model.
+        {"id": "doodle_shape", "source": (SKETCHES / "models_doodle_shape_sketch.py").read_text(encoding="utf-8"), "files": {},
+         "until_output": "^doodle_shapes ", "wait_s": 240, "clear_cache": True},
         teach_case("mobilenet", clear_cache=True),
         teach_case("dinov2", clear_cache=True),
         case("no connection and no copy", "models_sketch.py", "pose", "could not download", hf="offline", clear_cache=True),
@@ -757,6 +821,14 @@ def main() -> int:
     if desktop_followed:
         print("desktop follow:", {k: (v["jump_mean"], v["jump_max"], v["detector_runs"]) for k, v in desktop_followed.items()}, flush=True)
 
+    desktop_doodled = desktop_doodle(args.ml_python, hf_dir) if args.only is None or args.only in "doodle" else None
+    if desktop_doodled:
+        print("desktop doodle:", [(row["drawing"], row["name"], [g["name"] for g in row["next"]]) for row in desktop_doodled], flush=True)
+
+    desktop_shaped = desktop_doodle(args.ml_python, hf_dir, "doodle_shape") if args.only is None or args.only in "doodle_shape" else None
+    if desktop_shaped:
+        print("desktop shape:", [(row["drawing"], row["name"], [g["name"] for g in row["next"]]) for row in desktop_shaped], flush=True)
+
     desktop_taught = {model: desktop_teach(args.ml_python, args.funground, hf_dir, model) for model in TEACH_MODELS if args.only is None or args.only in f"teach {model}"}
     print("desktop teach:", {model: (found["guesses"], len(found["vector"])) for model, found in desktop_taught.items()}, flush=True)
 
@@ -764,7 +836,7 @@ def main() -> int:
               and (args.only is None or args.only in c["id"])]
     if args.live:
         for c in wanted:
-            if c["id"] in ("pose", "hand", "person", "words", "sound", "teach mobilenet", "teach dinov2"):
+            if c["id"] in ("pose", "hand", "person", "words", "sound", "teach mobilenet", "teach dinov2"):       # not "doodle" until it is published
                 c["hf"] = "live"
     report = run_page(wanted, hf_dir, args.live, args.timeout, kept_names(args.funground))
     results = {r["id"]: r for r in report.get("cases", [])}
@@ -796,6 +868,12 @@ def main() -> int:
         if case_id in results:
             found, summary[case_id] = problems_sound(results[case_id], desktop_named, copy)
             check(case_id, found)
+    if "doodle" in results:
+        found, summary["doodle"] = problems_doodle(results["doodle"], desktop_doodled)
+        check("doodle", found)
+    if "doodle_shape" in results:
+        found, summary["doodle_shape"] = problems_doodle(results["doodle_shape"], desktop_shaped, "doodle_shape")
+        check("doodle_shape", found)
     for model in TEACH_MODELS:
         if f"teach {model}" in results:
             found, summary[f"teach {model}"] = problems_teach(results[f"teach {model}"], model, desktop_taught[model])

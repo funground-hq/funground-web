@@ -118,6 +118,8 @@ export async function createRunner({ canvas, output, baseUrl = new URL("./", imp
   let keeps = 0;                         // numbers the keep requests (S-226)
   const keeping = new Map();             // request number -> what to do with the worker's answer
   if (canvas.tabIndex < 0) canvas.tabIndex = 0;                    // a canvas takes the keyboard only if it can be focused
+  canvas.style.touchAction = "none";                               // a finger on the sketch draws, not scrolls (D-208 a): else the
+                                                                   // browser takes a drag as a scroll after a few pixels and cuts every stroke
 
   let info;
   try {
