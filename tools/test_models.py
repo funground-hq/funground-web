@@ -342,6 +342,8 @@ def problems_doodle(result: dict, desktop: list[dict], task: str = "doodle") -> 
         names = lambda r: [r["name"]] + [g["name"] for g in r["next"] if g["score"] >= NAME_FLOOR]
         if names(row) != names(other):
             out.append(f"{row['drawing']}: desktop {names(row)}, Play {names(other)}")
+        if row.get("seen") != other.get("seen"):            # guess.drawing (spike 39): the page's 28 x 28 is the desktop's to the bit
+            out.append(f"{row['drawing']}: guess.drawing desktop {row.get('seen')}, Play {other.get('seen')}")
         scores = lambda r: [r["score"]] + [g["score"] for g in r["next"]]
         worst = max([worst] + [abs(a - b) for a, b in zip(scores(row), scores(other))])
         rows.append({"drawing": row["drawing"], "name": other["name"], "first_wait_seconds": other["wait"]})

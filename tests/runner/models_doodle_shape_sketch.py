@@ -2,6 +2,7 @@
 # Spike 39, twist 3: ml.doodle_shape, the doodle's twin with a model of 9 simple shapes.
 # The same file runs on the desktop and in the browser. Each drawing is a picture of its own, drawn with lines as a learner draws:
 # a circle, a square and a triangle. In a browser ml.doodle_shape gives None until the answer is in; on a computer it waits for it.
+import hashlib
 import json
 import math
 import time
@@ -34,6 +35,12 @@ DRAWINGS = {
 }
 pictures = {}
 answers = {}
+
+
+def seen(drawing):
+    """guess.drawing (spike 39) in short: its size and the first 16 hex digits of its pixels' SHA-256, the same on both sides."""
+    drawing.load_pixels()
+    return f"{drawing.width}x{drawing.height} " + hashlib.sha256(bytes(drawing.pixels)).hexdigest()[:16]
 started = None
 
 
@@ -52,6 +59,7 @@ def draw():
             if guess is not None:
                 answers[name] = {"drawing": name, "name": guess.name, "score": round(guess.score, 5),
                                  "next": [{"name": g.name, "score": round(g.score, 5)} for g in guess.next],
+                                 "seen": seen(guess.drawing),
                                  "wait": round(time.time() - started, 3)}
                 print("doodle_shape " + json.dumps(answers[name]))
     if len(answers) == len(pictures) or f.frame_count > LIMIT:
