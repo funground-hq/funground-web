@@ -924,19 +924,25 @@ export function doodleTensor({ rgba, width, height }, fit = DOODLE_FIT) {
 }
 
 /**
- * The doodle model from its session (the one file of "doodle" in models.json). `scores(picture)` gives a Float32Array of the
- * model's 15 scores (output 0, row 0), or 15 zeros when nothing is drawn: the Python side chooses the answer.
+ * What a doodle model reads in a picture and what it says: `{scores, drawing}`. `scores` is a Float32Array of the model's
+ * `things` scores (output 0, row 0), or that many zeros when nothing is drawn; `drawing` is the 28 x 28 the model read
+ * (doodleTensor's Float32Array, 0 paper to 1 ink), or null when nothing is drawn. The Python side chooses the answer and
+ * makes `guess.drawing` from the drawing, so it is always the one behind the scores (spike 39).
+ */
+async function readDoodle(ort, session, picture, fit, things) {
+  const drawing = doodleTensor(picture, fit);
+  if (drawing === null) return { scores: new Float32Array(things), drawing: null };
+  const input = new ort.Tensor("float32", drawing, [1, 1, DOODLE_SIZE, DOODLE_SIZE]);
+  const output = (await session.run({ [session.inputNames[0]]: input }))[session.outputNames[0]];
+  return { scores: Float32Array.from(output.data.subarray(0, things)), drawing };
+}
+
+/**
+ * The doodle model from its session (the one file of "doodle" in models.json). `read(picture)` gives readDoodle's
+ * `{scores, drawing}` with the model's 15 scores.
  */
 export function createDoodle(ort, [session]) {
-  return {
-    async scores(picture) {
-      const drawing = doodleTensor(picture);
-      if (drawing === null) return new Float32Array(DOODLE_THINGS);
-      const input = new ort.Tensor("float32", drawing, [1, 1, DOODLE_SIZE, DOODLE_SIZE]);
-      const output = (await session.run({ [session.inputNames[0]]: input }))[session.outputNames[0]];
-      return Float32Array.from(output.data.subarray(0, DOODLE_THINGS));
-    },
-  };
+  return { read: (picture) => readDoodle(ort, session, picture, DOODLE_FIT, DOODLE_THINGS) };
 }
 
 /**
@@ -945,13 +951,5 @@ export function createDoodle(ort, [session]) {
  * SHAPE_FIT and 9 scores.
  */
 export function createDoodleShape(ort, [session]) {
-  return {
-    async scores(picture) {
-      const drawing = doodleTensor(picture, SHAPE_FIT);
-      if (drawing === null) return new Float32Array(SHAPE_THINGS);
-      const input = new ort.Tensor("float32", drawing, [1, 1, DOODLE_SIZE, DOODLE_SIZE]);
-      const output = (await session.run({ [session.inputNames[0]]: input }))[session.outputNames[0]];
-      return Float32Array.from(output.data.subarray(0, SHAPE_THINGS));
-    },
-  };
+  return { read: (picture) => readDoodle(ort, session, picture, SHAPE_FIT, SHAPE_THINGS) };
 }
