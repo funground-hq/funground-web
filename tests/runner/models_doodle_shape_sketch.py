@@ -1,7 +1,7 @@
-# Used by tools/test_models.py (story S-414): names three drawings with ml.shape and prints the answers.
-# PROVISIONAL (spike 39, twist 3): the shape model and the name ml.shape wait for the maintainer's decision.
+# Used by tools/test_models.py (story S-414): names three drawings with ml.doodle_shape and prints the answers.
+# Spike 39, twist 3: ml.doodle_shape, the doodle's twin with a model of 9 simple shapes.
 # The same file runs on the desktop and in the browser. Each drawing is a picture of its own, drawn with lines as a learner draws:
-# a circle, a square and a triangle. In a browser ml.shape gives None until the answer is in; on a computer it waits for it.
+# a circle, a square and a triangle. In a browser ml.doodle_shape gives None until the answer is in; on a computer it waits for it.
 import json
 import math
 import time
@@ -48,12 +48,12 @@ def setup():
 def draw():
     for name, picture in pictures.items():
         if name not in answers:
-            guess = ml.shape(picture, k=3)
+            guess = ml.doodle_shape(picture, k=3)
             if guess is not None:
                 answers[name] = {"drawing": name, "name": guess.name, "score": round(guess.score, 5),
                                  "next": [{"name": g.name, "score": round(g.score, 5)} for g in guess.next],
                                  "wait": round(time.time() - started, 3)}
-                print("shape " + json.dumps(answers[name]))
+                print("doodle_shape " + json.dumps(answers[name]))
     if len(answers) == len(pictures) or f.frame_count > LIMIT:
-        print("shapes " + json.dumps({"named": len(answers), "frames": f.frame_count}))
+        print("doodle_shapes " + json.dumps({"named": len(answers), "frames": f.frame_count}))
         f.stop()

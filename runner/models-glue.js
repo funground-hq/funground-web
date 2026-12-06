@@ -859,7 +859,7 @@ export const DOODLE_SIZE = 28;           // the model reads a drawing 28 x 28 pi
 export const DOODLE_FIT = 24;            // the drawing's longer side takes this many of them
 export const DOODLE_INK = 0.2;           // a pixel darker than this belongs to the drawing's box
 export const DOODLE_THINGS = 15;         // the model's scores, one for each thing it knows
-// PROVISIONAL (spike 39, twist 3): the shape model and the name ml.shape wait for the maintainer's decision.
+// Spike 39, twist 3: the shape model of ml.doodle_shape.
 export const SHAPE_FIT = 27;             // the shape model (9 shapes) reads its drawing's longer side at 27 pixels, not 24
 export const SHAPE_THINGS = 9;           // the shape model's scores
 
@@ -940,11 +940,11 @@ export function createDoodle(ort, [session]) {
 }
 
 /**
- * PROVISIONAL (spike 39, twist 3): the shape model and the name ml.shape wait for the maintainer's decision.
- * The shape model from its session (the one file of "shape" in models.json). Like createDoodle, with the drawing fitted at
+ * Spike 39, twist 3: the shape model of ml.doodle_shape.
+ * The shape model from its session (the one file of "doodle_shape" in models.json). Like createDoodle, with the drawing fitted at
  * SHAPE_FIT and 9 scores.
  */
-export function createShape(ort, [session]) {
+export function createDoodleShape(ort, [session]) {
   return {
     async scores(picture) {
       const drawing = doodleTensor(picture, SHAPE_FIT);

@@ -34,7 +34,7 @@
 //                                                  over the windows of the sound. The names are chosen in Python, not here
 //     result      {task: "doodle", key, scores}     the doodle model's 15 scores for the picture, a Float32Array (its buffer
 //                                                  is transferred), or 15 zeros when nothing is drawn (S-414). The answer is chosen in Python
-//     result      {task: "shape", key, scores}      the same for the shape model: 9 scores (PROVISIONAL, spike 39, twist 3)
+//     result      {task: "doodle_shape", key, scores}      the same for the shape model: 9 scores (spike 39, twist 3)
 //     result      {task, key, vector}                  "picture_mobilenet" and "picture_dinov2": the picture's vector, 1,280 or 384 numbers made
 //                                                  1 long, a Float32Array (its buffer is transferred); `key` is the job number sent
 //     say         {text}                           one line for the learner's output (the first download)
@@ -234,7 +234,7 @@ function sessionsFor(task) {
 async function find({ task, key, pixels, width, height, moving = false }) {
   if (PICTURES.includes(task)) return vector({ task, key, pixels, width, height });
   if (task === "doodle") return doodle({ task, key, pixels, width, height });
-  if (task === "shape") return shape({ task, key, pixels, width, height });       // PROVISIONAL (spike 39, twist 3): the shape model and the name ml.shape wait for the maintainer's decision.
+  if (task === "doodle_shape") return doodleShape({ task, key, pixels, width, height });       // spike 39, twist 3: the shape model of ml.doodle_shape
   try {
     const { ort, glue } = await library();
     const sessions = await sessionsFor(task);
@@ -282,13 +282,13 @@ async function doodle({ task, key, pixels, width, height }) {
   }
 }
 
-/** PROVISIONAL (spike 39, twist 3): the shape model and the name ml.shape wait for the maintainer's decision. A picture's 9 shape scores, for ml.shape. */
+/** Spike 39, twist 3: a picture's 9 shape scores, for ml.doodle_shape. */
 let shaper = null;
 
-async function shape({ task, key, pixels, width, height }) {
+async function doodleShape({ task, key, pixels, width, height }) {
   try {
     const { ort, glue } = await library();
-    shaper ??= glue.createShape(ort, await sessionsFor(task));
+    shaper ??= glue.createDoodleShape(ort, await sessionsFor(task));
     const scores = await shaper.scores({ rgba: new Uint8Array(pixels), width, height });
     post({ type: "result", task, key, scores }, [scores.buffer]);
   } catch (error) {
