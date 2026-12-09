@@ -525,6 +525,21 @@ def check_stop_pages(isolated: dict | None, plain: dict | None) -> dict[str, boo
 BATCH = 3            # cases per Chrome start: a long chain of worker boots in one page stalled on this machine (see the README)
 
 
+def check_stop_often(page: dict | None) -> dict[str, bool]:
+    """funground #27: on an isolated page, Stop at any moment of an ordinary sketch shows the learner nothing, keeps its worker,
+    and Python still answers afterwards."""
+    if page is None or page.get("fatal"):
+        return {"stop_often: the page finished": False}
+    stops = page["stops"]
+    return {
+        "stop_often: the page was isolated": page["isolated"] is True,
+        f"stop_often: all {page['tries']} stops were made": len(stops) == page["tries"],
+        "stop_often: no stop showed the learner an error": all("Error" not in s["saw"] and "Traceback" not in s["saw"] for s in stops),
+        "stop_often: no stop ended its worker": all(s["restarted"] == 0 for s in stops),
+        "stop_often: Python answers after the stops": page["after"]["ok"] and "still talking" in page["after"]["output"],
+    }
+
+
 def run_batch(cases: list[dict], scenarios: bool, args, snaps: Path, sent: dict, log_path: Path,
               page: str = "test.html", extra_headers: dict | None = None) -> dict | None:
     """One Chrome start: its page runs these cases (and the scenarios if asked) and posts one report; None on timeout."""
@@ -563,10 +578,29 @@ def main() -> int:
     parser.add_argument("--limit", type=int, help="run only the first N cases (for debugging)")
     parser.add_argument("--skip-scenarios", action="store_true", help="only the examples")
     parser.add_argument("--only-stop", action="store_true", help="only the stop pages (S-241): a busy sketch, with and without isolation headers")
+    parser.add_argument("--only-stop-often", action="store_true",
+                        help="only stop_often.html (funground #27): an ordinary sketch stopped at random moments, isolated")
+    parser.add_argument("--only-interrupt-tojs", action="store_true",
+                        help="only interrupt_tojs.html (funground #27): what Pyodide raises when the stop signal lands in toJs()")
     args = parser.parse_args()
 
     runtime = REPO / "runner" / "runtime"
     out = REPO / "tests" / "out"
+    if args.only_interrupt_tojs:
+        out.mkdir(parents=True, exist_ok=True)
+        log_path = out / "chrome.log"
+        log_path.write_bytes(b"")
+        page = run_batch([], False, args, out, {}, log_path, "interrupt_tojs.html", ISOLATION_HEADERS)
+        print(json.dumps({"page": page}, indent=1))
+        return 0 if page is not None and not page.get("fatal") else 1
+    if args.only_stop_often:
+        out.mkdir(parents=True, exist_ok=True)
+        log_path = out / "chrome.log"
+        log_path.write_bytes(b"")
+        page = run_batch([], False, args, out, {}, log_path, "stop_often.html", ISOLATION_HEADERS)
+        checks = check_stop_often(page)
+        print(json.dumps({"page": page, "checks": checks}, indent=1))
+        return 0 if page is not None and all(checks.values()) else 1
     if args.only_stop:
         out.mkdir(parents=True, exist_ok=True)
         log_path = out / "chrome.log"

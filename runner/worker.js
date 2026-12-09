@@ -963,8 +963,13 @@ function event({ kind, x, y, button, key, keyCode, delta }) {
 // What the run printed comes first, a last line without a newline too.
 let interruptFlags = null;                                                 // [Pyodide's interrupt signal, the page asked to stop]; null when the page is not isolated
 
+// The page's stop signal comes out as a KeyboardInterrupt, or as another error that it caused: taken inside a conversion
+// (sendNewFiles' toJs(), measured in tests/runner/interrupt_tojs.html), Pyodide raises ConversionError "from" it, and the
+// learner saw that traceback after Stop (funground #27). Either way its traceback names KeyboardInterrupt on a line of its own.
+const causedByStop = (error) => error.type === "KeyboardInterrupt" || /^KeyboardInterrupt\b/m.test(String(error.message ?? ""));
+
 function fail(error) {
-  if (interruptFlags?.[1] && error.type === "KeyboardInterrupt") return;   // the page asked to stop: not the learner's error
+  if (interruptFlags?.[1] && causedByStop(error)) return;                  // the page asked to stop: not the learner's error
   try { flushOutput(); } catch { /* Python itself is broken: the error says why */ }
   const message = String(error.message ?? error).replace(/^ {2}File "<runner>", line \d+, in .*\n(?: {4}.*\n)*/gm, "");
   const first = message.indexOf(`File "${sketchFile}"`);
