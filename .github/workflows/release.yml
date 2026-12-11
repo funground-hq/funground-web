@@ -44,6 +44,14 @@ jobs:
         with:
           python-version: "3.13"
 
+      # The word games' numbers (S-427) are not in funground's git: they come from the Hugging Face Hub, checked by
+      # SHA-256, so Play serves them beside the games and plays offline once loaded. A failed download stops the release.
+      - name: Fetch the word games' data
+        run: |
+          if [ -f build/funground/examples/gallery/projects/meaning.py ]; then
+            python build/funground/examples/gallery/projects/meaning.py
+          fi
+
       - name: Build the runtime (the wasm wheels from their release, svgelements and pypdf, funground, the examples)
         run: python tools/build_runtime.py --funground build/funground
 
