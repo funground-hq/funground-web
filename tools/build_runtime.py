@@ -278,6 +278,8 @@ def example_entry(path: Path, examples_root: Path) -> dict:
     source = path.read_text(encoding="utf-8")
     docstring = ast.get_docstring(ast.parse(source)) or path.stem
     names = re.findall(r"""["']([^"'\n]+)["']""", source)
+    for helper in helper_modules(path):             # a helper beside it may name the data (the word games' meaning.py, S-427)
+        names += re.findall(r"""["']([^"'\n]+)["']""", (path.parent / helper).read_text(encoding="utf-8"))
     files = {n for n in names if (path.parent / n).is_file() and (path.parent / n) != path}
     files = sorted(files | helper_modules(path) | kept_web_fonts(path.parent, set(names)))
     relative = path.relative_to(examples_root)
