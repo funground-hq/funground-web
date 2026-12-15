@@ -3,7 +3,8 @@
 // This is the JavaScript twin of funground-ml's `_glue.py` (in the funground repository, ml/funground_ml). It runs the same five
 // ONNX files and must give the same points, so it follows the Python file step by step and uses the same numbers. If the one
 // changes, the other changes with it. Nothing here touches the page or a worker: it takes onnxruntime-web's `ort` module and two
-// sessions, so it can be read, and tested, on its own.
+// sessions, so it can be read, and tested, on its own. The guard that keeps the two from drifting is tools/test_twins.mjs (with
+// test_follow.mjs and test_doodle.mjs): it runs the pure functions on fixed inputs and compares them with numbers the Python gave.
 //
 // Both tasks have two steps, as MediaPipe's own do:
 //   1. A detector looks at the whole picture, squeezed into a square, and says roughly where the body (or the palm) is.
@@ -97,7 +98,7 @@ export function regionOfInterest(picture, [cx, cy, width, height], [x0, y0], [x1
 
 // ---- the detectors
 
-const sigmoid = (x) => 1 / (1 + Math.exp(-Math.max(-50, Math.min(50, x))));
+export const sigmoid = (x) => 1 / (1 + Math.exp(-Math.max(-50, Math.min(50, x))));
 
 /**
  * The detector's anchor centres as fractions of the square (0 to 1), a flat array x0, y0, x1, y1, ... as MediaPipe defines
