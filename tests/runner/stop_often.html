@@ -1,0 +1,88 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>funground runner: stopping an ordinary sketch at any moment</title>
+<body>
+<canvas id="canvas" width="200" height="200"></canvas>
+<script type="module">
+// Driven by tools/test_runner.py --only-stop-often (funground issue #27). The driver serves this page with the isolation
+// headers, so Stop raises Pyodide's interrupt signal (D-150 a). A runner made with `reuse`, as Play's preview makes it, runs
+// an ordinary animated sketch, and Stop comes at a random moment between two frames, many times. A Stop must never show the
+// learner an error: before the fix, a signal that landed while the worker listed the files the frame saved (sendNewFiles,
+// after the sketch's step) came out as "pyodide.ffi.ConversionError: Conversion from python to javascript failed".
+import { createRunner } from "/runner/runner.js";
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const post = (path, body) => fetch(path, { method: "POST", body });
+const params = new URLSearchParams(location.search);
+const TRIES = Number(params.get("tries") ?? 160);
+const report = { isolated: globalThis.crossOriginIsolated, tries: TRIES, stops: [] };
+
+// A light sketch leaves the worker idle between frames; a heavy one (about a frame's time of drawing) keeps it busy, as many
+// learners' sketches do, so a Stop often lands inside a step.
+// A sketch whose folder holds many files (a learner's My files, or what it saved) makes the listing after each step longer.
+const sketch = (circles, files = 0) => `import funground as f
+f.size(200, 200)
+for i in range(${files}):
+    with open(f"note_{i}.txt", "w") as out:
+        out.write("x")
+def draw():
+    f.background("white")
+    for i in range(${circles}):
+        f.circle((f.frame_count * 3 + i * 9) % 200, (i * 23) % 200, 6)
+f.run()
+`;
+// "wrapped": the Stop signal comes out as another error caused by it, as Pyodide's ConversionError does when the signal lands
+// inside a conversion (measured with interrupt_tojs.html). That is the stop too, not the learner's error.
+const WRAPPED = `import funground as f
+f.size(200, 200)
+def draw():
+    if f.frame_count > 3:
+        try:
+            while True:
+                pass
+        except KeyboardInterrupt as stop:
+            raise RuntimeError("caused by the stop") from stop
+f.run()
+`;
+const KINDS = [["light", 40, 0], ["heavy", 3000, 0], ["many files", 40, 1500], ["wrapped"]];
+
+try {
+  const out = [];
+  let frames = 0, restarts = 0;
+  const runner = await createRunner({
+    canvas: document.getElementById("canvas"), baseUrl: new URL("/runner/", location.href), reuse: true,
+    output: (text) => out.push(text),
+    onFrame: (n) => { frames = n; },
+    onRestart: () => { restarts++; },
+  });
+  const until = async (condition, ms, what) => {
+    const end = performance.now() + ms;
+    while (!condition()) {
+      if (performance.now() > end) throw new Error(`timed out waiting for ${what}`);
+      await sleep(5);
+    }
+  };
+  for (let i = 0; i < TRIES; i++) {
+    const [kind, circles, files] = KINDS[i % KINDS.length];
+    out.length = 0; frames = 0;
+    const started = await runner.run(kind === "wrapped" ? WRAPPED : sketch(circles, files), { filename: "sketch.py", width: 200, height: 200 });
+    if (!started.ok) throw new Error(`try ${i}: the sketch did not start: ${out.join("")}`);
+    await until(() => frames >= 3, 30000, "frames");
+    if (kind === "wrapped") await sleep(100);                       // it is spinning by now
+    await sleep(Math.random() * 120);                               // a random moment between two frames
+    const before = restarts;
+    const t = performance.now();
+    await runner.stop();
+    const saw = out.join("");
+    report.stops.push({ kind, ms: Math.round(performance.now() - t), restarted: restarts - before, saw: saw.slice(-600) });
+  }
+  // After all the stops the runner still runs a sketch and prints.
+  out.length = 0;
+  const last = await runner.run('print("still talking")\n', { filename: "last.py" });
+  await until(() => out.join("").includes("still talking"), 10000, "the last sketch to print").catch(() => {});
+  report.after = { ok: last.ok, output: out.join("") };
+} catch (error) {
+  report.fatal = String(error.stack ?? error);
+}
+await post("/result", JSON.stringify(report));
+</script>

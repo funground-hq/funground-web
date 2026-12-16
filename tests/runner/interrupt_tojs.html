@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pyodide: a stop signal that lands inside toJs()</title>
+<body>
+<script type="module">
+// Driven by tools/test_runner.py --only-interrupt-tojs (funground issue #27). Measures, in a worker on an isolated page, what
+// Pyodide raises when the interrupt signal is pending while a Python list is converted with toJs(), as worker.js's
+// sendNewFiles converts run_files()'s listing after each step. The report gives the error's class, its `type`, whether its
+// message names KeyboardInterrupt, and whether a JSON string (no conversion of Python objects) comes through untouched.
+const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/";
+const code = `
+const { loadPyodide } = await import("${PYODIDE}pyodide.mjs");
+const py = await loadPyodide();
+const flags = new Int8Array(new SharedArrayBuffer(1));
+py.setInterruptBuffer(flags);
+py.globals.set("N", 2);
+py.runPython("import json\\ndef listing():\\n    return [[f'note_{i}.txt', 1, 1765180000123456789 + i] for i in range(int(N))]\\ndef listing_json():\\n    return json.dumps(listing())");
+const report = { sizes: {} };
+const describe = (error) => ({ name: error?.constructor?.name, type: error?.type ?? null,
+  namesKeyboardInterrupt: /^KeyboardInterrupt\\b/m.test(String(error?.message ?? "")), last: String(error?.message ?? error).trim().split("\\n").pop() });
+// 1. toJs() with the signal pending, for listings of several sizes: the conversion may run Python (abc.__subclasscheck__),
+// which takes the signal.
+for (const n of [2, 20, 200, 2000]) {
+  py.globals.set("N", n);
+  try {
+    const proxy = py.globals.get("listing")();
+    flags[0] = 2;
+    const converted = proxy.toJs();
+    report.sizes[n] = { converted: converted.length, signalStillPending: flags[0] === 2, firstMtime: String(converted[0][2]) };
+  } catch (error) { report.sizes[n] = describe(error); }
+  flags[0] = 0;
+}
+// 2. The same listing as a JSON string: a str is copied to JS without running Python code.
+try {
+  const text = py.globals.get("listing_json")();
+  flags[0] = 2;
+  report.json = { converted: JSON.parse(text).length, signalStillPending: flags[0] === 2 };
+} catch (error) { report.json = describe(error); }
+flags[0] = 0;
+// 3. A conversion that must ask abc (a Sequence that is not a list), as the report's traceback shows (abc.__subclasscheck__):
+// the error the worker's fail() receives.
+py.runPython("from collections import UserList\\ndef asks_abc():\\n    return [UserList(['a.png', 10, 1]) for i in range(50)]");
+try {
+  const proxy = py.globals.get("asks_abc")();
+  flags[0] = 2;
+  report.abc = { converted: proxy.toJs().length, signalStillPending: flags[0] === 2 };
+} catch (error) { report.abc = describe(error); }
+flags[0] = 0;
+postMessage(report);
+`;
+const worker = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })), { type: "module" });
+const report = await new Promise((resolve) => {
+  worker.onmessage = (e) => resolve({ isolated: globalThis.crossOriginIsolated, ...e.data });
+  worker.onerror = (e) => resolve({ isolated: globalThis.crossOriginIsolated, fatal: String(e.message ?? e) });
+});
+await fetch("/result", { method: "POST", body: JSON.stringify(report) });
+</script>
