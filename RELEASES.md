@@ -5,6 +5,26 @@ funground it was built with. `tools/make_release.py` takes a release's notes fro
 without one. The release workflow (`.github/workflows/release.yml`) makes a draft; nothing is published until the
 maintainer publishes it.
 
+## 0.2.0 (draft, not released)
+
+The runner built from funground **v0.2.0** (the tag; funground 0.2.0 and funground-ml 0.1.0 on PyPI, 15 Dec), on
+Pyodide **314.0.8**. Made by the Release workflow with `version` 0.2.0 and `funground` v0.2.0, after MakerFest
+(9-10 January 2027); the maintainer publishes it (S-446, PLT-4).
+
+- Pyodide 314.0.8 instead of 314.0.7 (PLT-1, Q6): the same packages, each with the same SHA-256; only Pyodide's core
+  files changed.
+- Python that stops: Stop no longer shows a learner "ConversionError" (funground #27, S-432); a Python that fails
+  fatally (a wasm trap, out of memory) is replaced, and `onRestart` says why and gives a `ready` promise (S-333,
+  S-241).
+- Boards: a sketch that imports `serial` gets a pyserial stand-in, and the page opens the USB board with Web Serial
+  after one Connect click (S-343).
+- Models: `askModels` asks before downloading a model the browser has not stored (S-364); a body is followed in a
+  camera's pictures (S-328); `ml.doodle` and `ml.doodle_shape` in Play, with `guess.drawing` equal to the desktop's
+  to the bit (S-414, spike 39); the canvas takes a finger drag on a phone (D-208 a).
+- What the runtime carries: funground's lesson sketches (S-402), `examples/make/` (S-409), an example's imported
+  helper files (S-321) and the data a gallery helper names, with the word games' files fetched from the Hub and
+  checked by SHA-256 (S-427).
+
 ## 0.1.0 (20 November 2026)
 
 The first release: the runner as Play and the github.dev extension use it on 19 November 2026.
