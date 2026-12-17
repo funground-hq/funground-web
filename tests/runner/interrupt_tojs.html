@@ -7,7 +7,7 @@
 // Pyodide raises when the interrupt signal is pending while a Python list is converted with toJs(), as worker.js's
 // sendNewFiles converts run_files()'s listing after each step. The report gives the error's class, its `type`, whether its
 // message names KeyboardInterrupt, and whether a JSON string (no conversion of Python objects) comes through untouched.
-const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/";
+const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
 const code = `
 const { loadPyodide } = await import("${PYODIDE}pyodide.mjs");
 const py = await loadPyodide();

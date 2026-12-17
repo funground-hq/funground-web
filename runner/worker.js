@@ -93,7 +93,7 @@
 // request is the same as a picture's, but its `key` is a job number, and many jobs may be in flight: each is answered, in order. The
 // vector comes back as a Float32Array (`push_models_vector`).
 
-const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/";
+const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
 // What this runner can do, as words a host can look for in `ready` before it sends work (S-275, D-142 a). A word is added
 // by the story that ships it and never removed within a version line; tools/test_runner.py fails unless every word has
 // passing checks named after it ("stdin: ...").

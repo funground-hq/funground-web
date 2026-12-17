@@ -308,11 +308,11 @@ sentences) is only help for learners. A host that must contain learner code does
 3. Serve a copy of Pyodide with only the listed files (set `pyodideUrl`), so that the policy allows the host's origin and no CDN. Allowing all of jsDelivr lets learner code load any Pyodide package.
    Cutting the lock file to the host's list stops loading by name but not by full address.
 
-The copy needs exactly these files (Pyodide 314.0.7, numpy and scikit-learn):
+The copy needs exactly these files (Pyodide 314.0.8, numpy and scikit-learn):
 
 | File | Bytes | For |
 |---|---|---|
-| `pyodide.mjs`, `pyodide.asm.mjs`, `pyodide.asm.wasm`, `python_stdlib.zip` | 17,931 + 1,250,344 + 9,598,218 + 2,545,637 | core |
+| `pyodide.mjs`, `pyodide.asm.mjs`, `pyodide.asm.wasm`, `python_stdlib.zip` | 17,758 + 1,250,259 + 9,597,892 + 2,545,550 | core |
 | `pyodide-lock.json` | 119,077 | core (can be cut to the listed packages) |
 | `numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl` | 2,960,568 | numpy |
 | `scipy-1.18.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl` | 14,029,750 | scikit-learn |

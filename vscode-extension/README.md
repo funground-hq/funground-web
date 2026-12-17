@@ -136,7 +136,7 @@ C:\Projects\playground\.venv\Scripts\python.exe vscode-extension\build.py [optio
 | `--site OUT` | The website's folder for this runtime: `OUT/pyodide/` and `OUT/runtime/`. The site serves it, with CORS, at `https://funground-hq.github.io/runtime/<fungroundRuntime>/`. |
 | `--template OUT` | The folder a template carries (above), without the runtime. `OUT` must be new or empty. |
 | `--vsix` | `funground-<version>.vsix` beside `build.py`. |
-| `--pyodide DIR` | Use an unpacked Pyodide 314.0.7 instead of downloading it from jsDelivr (a `--site` folder's `pyodide/` will do). |
+| `--pyodide DIR` | Use an unpacked Pyodide 314.0.8 instead of downloading it from jsDelivr (a `--site` folder's `pyodide/` will do). |
 
 Every build also copies `runner/runtime/completions.json` into `media/` (git-ignored), checked against the manifest.
 
