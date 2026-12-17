@@ -419,6 +419,9 @@ one such page: it shows a Connect bar and opens the port in Chrome or Edge on a 
   (byte for byte at 1x), Stop, errors, events, fonts on demand (request counts), saved files (`onFile`), and the host's packages (S-276: numpy and
   scikit-learn from Pyodide, small wheels built with `zipfile` and served from `tests/out/wheels/`; it needs the network for Pyodide's packages). Reports in `tests/out/` (git-ignored). `--dpr 1.25` checks a fractional
   scale (size and not blank); `--limit 1 --skip-scenarios [--profile DIR]` measures first load.
+- `tools/test_runner.py --funground <checkout> --only-first-start` (S-432): the very first sketch, stopped while it starts, keeps its Python. `ready`
+  therefore comes after the worker has started one small sketch that nobody sees (`warm_up` in `worker.js`, about 2 s): that time used to be
+  part of the learner's first run, where a page that is not isolated could not stop it within a second.
 - `tools/test_sound.py --funground <checkout>`: sound and the microphone (S-137) in headless Chrome with a fake microphone:
   the examples' sound commands against CPython's, audible output at the speakers, the fake microphone's level reaching
   the sketch, and the skip-before-a-gesture line. Report in `tests/out/sound_report.json`.
