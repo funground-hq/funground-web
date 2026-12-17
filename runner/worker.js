@@ -322,6 +322,8 @@ await micropip.install(funground_wheel, deps=False)
   const versions = py.globals.get("check_real_libraries")().toJs({ dict_converter: Object.fromEntries });
   await loadHostAtStart(versions);
   lap("check");
+  py.globals.get("warm_up")();                                           // before "ready": see warm_up in the glue (S-432)
+  lap("warm-up");
 
   const resources = performance.getEntriesByType("resource").map((e) => ({ name: e.name, bytes: e.encodedBodySize, transfer: e.transferSize }));
   post({ type: "ready", versions, capabilities: CAPABILITIES, timings, resources, fonts: "on open" });
@@ -776,6 +778,24 @@ def check_real_libraries():
     versions.update(pycairo=cairo.version, cairo=cairo.cairo_version_string(), fonttools=fontTools.version,
                     uharfbuzz=uharfbuzz.__version__)
     return versions
+
+def warm_up():
+    """Start, draw and stop one small sketch that nobody sees. The first sketch of a Python loads the parts of funground that run a
+    sketch, which takes seconds (2.5 s on a PC, 9 s on a slow phone), and later sketches start in milliseconds. Done here, the wait
+    is part of loading, where the page says so. In the learner's first sketch it could not be stopped in time, so leaving that
+    sketch cost a whole new Python (S-432)."""
+    from funground.web import Session
+    session = Session(16, 16)
+    session.start("""import funground as f
+def setup():
+    f.size(16, 16)
+def draw():
+    f.background("white")
+    f.circle(8, 8, 4)
+f.run()
+""", "warm_up.py")
+    session.step(0.0)
+    session.stop()
 `;
 
 // ---- a run
@@ -795,7 +815,10 @@ function startRunFolder(files) {
   }
 }
 
+let newestRun = 0;                      // goes up with each run and each stop: a run that waited for packages looks whether it is still wanted
+
 async function run({ source, filename, width, height, scale, files, seed, stdin, board: boardStatus }) {
+  const thisRun = ++newestRun;
   sketchFile = filename;
   board?.reset();
   setInputLines(stdin);                                                    // this run's lines, or none (a reused worker forgets the last run's)
@@ -806,10 +829,12 @@ async function run({ source, filename, width, height, scale, files, seed, stdin,
   const sources = pythonSources(source, files);
   await loadForSources(sources);                                           // the host's packages the code imports (S-276)
   await boardFor(sources, boardStatus);                                    // `import serial`: the browser's stand-in for pyserial (S-343)
+  if (thisRun !== newestRun) return;                                       // stopped, or another run came, during the waits above
   if (!withFunground) return plainRun({ source, filename, width, height });
   const needed = neededFor(sources);
   await py.loadPackage(needed.packages, { messageCallback: console.log, errorCallback: console.error });   // none for most sketches
   await installWheels(needed.wheels);
+  if (thisRun !== newestRun) return;                                       // and during these two
   const { Session } = py.pyimport("funground.web");
   session = Session(width, height, scale, postFrame, postSound, postMicrophoneRequest, postCameraRequest,
                     fonts.fetchFont, py.toPy(fonts.checks), fetchUrl, postModelsRequest);
@@ -847,6 +872,7 @@ function plainRun({ source, filename, width, height }) {
 // what the file prints comes back in the answer. A failure of the call itself (a bad `tests`, a bad `stdin`) is the answer's `error`.
 // A test that never ends cannot answer: the page ends the worker, as for a sketch stuck in `while True:`.
 async function check({ source, filename = "main.py", stdin, files, tests }) {
+  const thisRun = ++newestRun;
   sketchFile = filename;
   let answer;
   try {
@@ -856,6 +882,7 @@ async function check({ source, filename = "main.py", stdin, files, tests }) {
     setInputLines(stdin);
     startRunFolder(files);
     await loadForSources(pythonSources(source, files));                    // the host's packages the code imports (S-276)
+    if (thisRun !== newestRun) return;                                     // stopped meanwhile: the page has had its answer
     answer = JSON.parse(py.globals.get("run_checks")(source, filename, py.toPy(tests.map((test) => test.name)), py.toPy(tests.map((test) => test.code))));
   } catch (error) {
     answer = { tests: [], output: "", error: String(error.message ?? error) };
@@ -1102,6 +1129,7 @@ function postCameraRequest(command, fields) {
 // ---- messages
 
 function stop() {
+  newestRun++;                                                             // a run still waiting for its packages does not start
   // The sketch's finish() runs with interrupts off: the page keeps raising the signal until this worker answers (runner.js),
   // and a signal inside finish() would cut short what it saves.
   if (interruptFlags) py.setInterruptBuffer(undefined);

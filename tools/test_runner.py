@@ -2,6 +2,7 @@ r"""Test the browser runner in headless Chrome (story S-153).
 
     C:\Projects\playground\.venv\Scripts\python.exe tools/test_runner.py --funground C:\Projects\playground-0.2 [--profile DIR] [--dpr 2]
     ... --only-stop   (only the stop pages of S-241: a busy sketch with and without the isolation headers, about 2 minutes)
+    ... --only-first-start   (only S-432's page: the very first sketch stopped while it starts, about 30 s)
 
 Needs runner/runtime/ (tools/build_runtime.py). A localhost server (this script) serves the repository, counts the
 bytes it sends, hands tests/runner/test.html its list of cases, and receives the page's report and the canvas
@@ -540,6 +541,21 @@ def check_stop_often(page: dict | None) -> dict[str, bool]:
     }
 
 
+def check_first_start(page: dict | None) -> dict[str, bool]:
+    """S-432: on a page that is not isolated, the very first sketch starts quickly and a Stop in the middle of its start keeps Python;
+    and a sketch stopped while its packages download never starts, so the next sketch is alone."""
+    if page is None or page.get("fatal"):
+        return {"first_start: the page finished": False}
+    return {
+        "first_start: the page was not isolated": page["isolated"] is False,
+        "first_start: nothing was shown or printed before the first run": page["framesBefore"] == 0 and page["outputBefore"] == "",
+        "first_start: the first sketch has started within 100 ms": page["first"]["ok"],
+        "first_start: stopping the first sketch keeps its Python": page["firstRestarts"] == 0,
+        "first_start: a sketch left while its packages download does not start": "left" not in page["nextOutput"],
+        "first_start: the next sketch runs": page["nextOk"] and "next frame 5" in page["nextOutput"],
+    }
+
+
 def run_batch(cases: list[dict], scenarios: bool, args, snaps: Path, sent: dict, log_path: Path,
               page: str = "test.html", extra_headers: dict | None = None) -> dict | None:
     """One Chrome start: its page runs these cases (and the scenarios if asked) and posts one report; None on timeout."""
@@ -580,6 +596,8 @@ def main() -> int:
     parser.add_argument("--only-stop", action="store_true", help="only the stop pages (S-241): a busy sketch, with and without isolation headers")
     parser.add_argument("--only-stop-often", action="store_true",
                         help="only stop_often.html (funground #27): an ordinary sketch stopped at random moments, isolated")
+    parser.add_argument("--only-first-start", action="store_true",
+                        help="only first_start.html (S-432): the very first sketch stopped while it starts, not isolated")
     parser.add_argument("--only-interrupt-tojs", action="store_true",
                         help="only interrupt_tojs.html (funground #27): what Pyodide raises when the stop signal lands in toJs()")
     args = parser.parse_args()
@@ -601,6 +619,14 @@ def main() -> int:
         checks = check_stop_often(page)
         print(json.dumps({"page": page, "checks": checks}, indent=1))
         return 0 if page is not None and all(checks.values()) else 1
+    if args.only_first_start:
+        out.mkdir(parents=True, exist_ok=True)
+        log_path = out / "chrome.log"
+        log_path.write_bytes(b"")
+        page = run_batch([], False, args, out, {}, log_path, "first_start.html")
+        checks = check_first_start(page)
+        print(json.dumps({"page": page, "checks": checks}, indent=1))
+        return 0 if all(checks.values()) else 1
     if args.only_stop:
         out.mkdir(parents=True, exist_ok=True)
         log_path = out / "chrome.log"
@@ -645,6 +671,8 @@ def main() -> int:
         report["stop_pages"] = {mode: run_batch([], False, args, snaps, sent, log_path, "stop.html", headers)
                                 for mode, headers in (("isolated", ISOLATION_HEADERS), ("plain", None))}
         report["checks"].update(check_stop_pages(report["stop_pages"]["isolated"], report["stop_pages"]["plain"]))
+        report["first_start"] = run_batch([], False, args, snaps, sent, log_path, "first_start.html")      # S-432: one more start
+        report["checks"].update(check_first_start(report["first_start"]))
     report["checks"].update(check_sources(report.get("ready")))
     if not args.skip_scenarios:
         report["checks"].update(check_capabilities(report.get("ready"), report["checks"]))

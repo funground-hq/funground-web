@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>funground runner: leaving the first sketch while it starts</title>
+<body>
+<canvas id="canvas" width="200" height="200"></canvas>
+<script type="module">
+// Driven by tools/test_runner.py --only-first-start (S-432, Play's Python keeps answering), without the isolation headers: there
+// Python cannot be interrupted, so a Stop that is not answered within a second costs a new Python (seconds of waiting).
+// 1. The very first sketch is stopped 100 ms into its start: it must have started and keep its Python.
+// 2. A sketch is stopped while the packages it needs are downloading, and another is run at once: only the second may run.
+import { createRunner } from "/runner/runner.js";
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const post = (path, body) => fetch(path, { method: "POST", body });
+const report = { isolated: globalThis.crossOriginIsolated };
+const sketch = (name, extra = "") => `import funground as f
+print("${name} started")
+def setup():
+    f.size(200, 200)
+def draw():
+    f.background("white")
+    f.circle(f.mouse_x, f.mouse_y, 50)
+    ${extra}
+    if f.frame_count == 5:
+        print("${name} frame 5")
+f.run()
+`;
+
+try {
+  const out = [];
+  let restarts = 0, frames = 0;
+  const t0 = performance.now();
+  const runner = await createRunner({
+    canvas: document.getElementById("canvas"), baseUrl: new URL("/runner/", location.href), reuse: true,
+    output: (text) => out.push(text),
+    onFrame: (n) => { frames = n; },
+    onRestart: () => { restarts++; },
+  });
+  report.readyMs = Math.round(performance.now() - t0);
+  report.timings = runner.info.timings;
+  report.outputBefore = out.join("");
+  report.framesBefore = frames;
+
+  let t = performance.now();
+  const first = runner.run(sketch("first"), { filename: "first.py" }).then(({ ok }) => ({ ok, ms: Math.round(performance.now() - t) }));
+  await sleep(100);
+  await runner.stop();
+  report.first = await first;                       // ok: it had started within the 100 ms
+  report.firstRestarts = restarts;
+
+  out.length = 0;
+  runner.run(sketch("left", "f.get(10, 10)"), { filename: "left.py" });       // get() needs pygame-ce and Pillow, which are downloaded now
+  await sleep(20);
+  await runner.stop();
+  const next = await runner.run(sketch("next"), { filename: "next.py" });
+  await sleep(6000);                                // long enough for the left sketch to start, if it still would
+  report.nextOk = next.ok;
+  report.nextOutput = out.join("");
+  report.restarts = restarts;
+  await runner.stop();
+} catch (error) {
+  report.fatal = String(error.stack ?? error);
+}
+await post("/result", JSON.stringify(report));
+</script>
