@@ -1,0 +1,41 @@
+# Keeps the model code that is written twice (Python on the desktop, JavaScript in runner/models-glue.js) from drifting apart (S-443).
+#
+# Runs the three Node tests that compare the JavaScript twins with numbers the Python gave (the numbers are checked in, so there is no
+# Python, no model file and no browser here). It costs one short Linux job (well under a minute), and only on a push or pull request
+# that changes the twins, their tests or their reference files; any other change starts nothing. One run for each branch: a newer
+# push cancels the run before it.
+name: Twins
+
+on:
+  push:
+    paths:
+      - runner/models-glue.js
+      - tools/test_*.mjs
+      - tools/*_reference.json
+      - .github/workflows/twins.yml
+  pull_request:
+    paths:
+      - runner/models-glue.js
+      - tools/test_*.mjs
+      - tools/*_reference.json
+      - .github/workflows/twins.yml
+
+concurrency:
+  group: twins-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  twins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node tools/test_twins.mjs
+      - run: node tools/test_follow.mjs
+      - run: node tools/test_doodle.mjs
