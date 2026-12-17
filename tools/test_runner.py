@@ -37,7 +37,10 @@ from pathlib import Path
 
 from PIL import Image
 
-CHROME = r"C:\Users\samirj\AppData\Local\Google\Chrome\Application\chrome.exe"
+# $CHROME overrides the maintainer's Chrome (as tools/test_release.py does); $CHROME_FLAGS adds flags, space-separated,
+# e.g. CHROME=/opt/pw-browsers/chromium CHROME_FLAGS=--no-sandbox in a Linux container that runs as root.
+CHROME = os.environ.get("CHROME") or r"C:\Users\samirj\AppData\Local\Google\Chrome\Application\chrome.exe"
+CHROME_FLAGS = os.environ.get("CHROME_FLAGS", "").split()
 REPO = Path(__file__).resolve().parent.parent
 FLAGS = ["--no-first-run", "--no-default-browser-check", "--disable-renderer-backgrounding",
          "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows"]
@@ -548,7 +551,7 @@ def run_batch(cases: list[dict], scenarios: bool, args, snaps: Path, sent: dict,
     server = serve(cases, snaps, box, done, sent, [], extra_headers)
     profile = args.profile or Path(tempfile.mkdtemp(prefix="chrome_runner_"))
     query = f"?scenarios={int(scenarios)}&prewarm={0 if args.no_prewarm else 1}"
-    command = [CHROME, "--headless=new", "--enable-logging=stderr", f"--user-data-dir={profile}", *FLAGS]
+    command = [CHROME, "--headless=new", "--enable-logging=stderr", f"--user-data-dir={profile}", *FLAGS, *CHROME_FLAGS]
     if args.dpr != 1:
         command.append(f"--force-device-scale-factor={args.dpr}")
     command.append(f"http://127.0.0.1:{server.server_port}/tests/runner/{page}{query if page == 'test.html' else ''}")
@@ -558,7 +561,11 @@ def run_batch(cases: list[dict], scenarios: bool, args, snaps: Path, sent: dict,
         try:
             finished = done.wait(args.timeout)
         finally:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(chrome.pid)], capture_output=True)
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(chrome.pid)], capture_output=True)
+            else:
+                chrome.kill()
+                chrome.wait()
             server.shutdown()
             time.sleep(1)
             if not args.profile:
