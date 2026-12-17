@@ -42,7 +42,7 @@ RUNNER_FILES = ("runner.js", "worker.js", "audio.js", "camera.js", "microphone-w
 TEMPLATE_FILES = ("package.json", "extension.js")
 MEDIA_FILES = ("preview.js", "preview.css", "icon.svg")
 COMPLETIONS = "completions.json"                                             # in runner/runtime/ (role "completions") and in media/
-PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/"
+PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"
 PYODIDE_CORE = ("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json")
 PYODIDE_PACKAGES = ("micropip", "fonttools", "pygame-ce", "pillow")        # worker.js: PYODIDE_PACKAGES and ON_DEMAND
 
@@ -172,7 +172,7 @@ def folder_size(folder: Path) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--runtime", choices=("bundled", "site"), default="bundled")
-    parser.add_argument("--pyodide", type=Path, help="an unpacked Pyodide 314.0.7 release (default: download from jsDelivr)")
+    parser.add_argument("--pyodide", type=Path, help="an unpacked Pyodide 314.0.8 release (default: download from jsDelivr)")
     parser.add_argument("--site", type=Path, help="also write pyodide/ and runtime/ under this folder, for the website's runtime/<version>/")
     parser.add_argument("--template", type=Path, help="write the extension folder a sketchbook template carries (no runtime) to this empty folder")
     parser.add_argument("--vsix", action="store_true")
