@@ -3,7 +3,7 @@ r"""Make funground-web's release from a built runner (story S-268, ADR-008), or 
     C:\Projects\playground\.venv\Scripts\python.exe tools/make_release.py --version 0.1.0 [--out dist]
     C:\Projects\playground\.venv\Scripts\python.exe tools/make_release.py --check dist/funground-web-0.1.0
 
-Needs runner/runtime/ (tools/build_runtime.py), built from a clean funground checkout. Standard library only.
+Needs runner/runtime/ (tools/build_runtime.py), built from clean checkouts. Standard library only.
 
 A release holds the minimum a run needs, and nothing of this repository's own checks or test sketches (ADR-008):
 
@@ -18,7 +18,7 @@ A release holds the minimum a run needs, and nothing of this repository's own ch
 release.json says which release this is and lists every other file in the folder, with its size and SHA-256:
 
     {"name": "funground-web", "version": "0.1.0", "commit": "<funground-web commit>",
-     "funground": {"version": "0.2.0", "commit": "<funground commit>"},
+     "funground": {"version": "0.2.0", "commit": "<funground commit>"},   (and "funground-physics", when the runtime has it)
      "uses": {"pyodide": "<address>", "onnxruntime-web": "<address>", "funground-cairo-wasm": "<release address>"},
      "capabilities": ["run", "stop", ...],
      "files": [{"path": "runner.js", "size": 12345, "sha256": "<hex>"}, ...]}
@@ -69,7 +69,7 @@ def runner_scripts() -> list[str]:
 
 def checked_runtime(runtime: Path) -> dict:
     """runtime/manifest.json, after every file it lists has been found with its size and SHA-256 (a stale or partly rebuilt
-    runtime/ is refused), and its funground checkout was clean."""
+    runtime/ is refused), and every checkout it was built from was clean."""
     manifest_path = runtime / "manifest.json"
     if not manifest_path.is_file():
         raise SystemExit(f"{manifest_path} is missing: run tools/build_runtime.py first")
@@ -78,18 +78,25 @@ def checked_runtime(runtime: Path) -> dict:
         path = runtime / entry["name"]
         if not path.is_file() or path.stat().st_size != entry["size"] or sha256(path) != entry["sha256"]:
             raise SystemExit(f"runtime/{entry['name']} is missing or differs from manifest.json: run tools/build_runtime.py again")
-    if manifest["funground"].get("dirty"):
-        raise SystemExit("runtime/ was built from a funground checkout with uncommitted changes: a release needs a clean one")
+    for name in checkouts(manifest):
+        if manifest[name]["dirty"]:
+            raise SystemExit(f"runtime/ was built from a {name} checkout with uncommitted changes: a release needs a clean one")
     if not (runtime / "examples" / "index.json").is_file():
         raise SystemExit("runtime/examples/index.json is missing: run tools/build_runtime.py again")
     return manifest
 
 
-def funground_version(manifest: dict) -> str:
-    """The version of the funground wheel built into the runtime (role "funground"): its file name says it (PEP 427)."""
-    wheels = [Path(f["name"]).name for f in manifest["files"] if f["role"] == "funground"]
+def checkouts(manifest: dict) -> list[str]:
+    """The repositories the runtime was built from ("funground", and "funground-physics" when it was added): the manifest has the
+    commit of each, under the role of its wheel."""
+    return [name for name, value in manifest.items() if isinstance(value, dict) and "commit" in value]
+
+
+def wheel_version(manifest: dict, role: str) -> str:
+    """The version of the wheel with this role in the runtime: its file name says it (PEP 427)."""
+    wheels = [Path(f["name"]).name for f in manifest["files"] if f["role"] == role]
     if len(wheels) != 1:
-        raise SystemExit(f"manifest.json should list one funground wheel, it lists {wheels}")
+        raise SystemExit(f"manifest.json should list one {role} wheel, it lists {wheels}")
     return wheels[0].split("-")[1]
 
 
@@ -172,7 +179,7 @@ def make(version: str, out: Path) -> Path:
         "name": "funground-web",
         "version": version,
         "commit": commit,
-        "funground": {"version": funground_version(manifest), "commit": manifest["funground"]["commit"]},
+        **{name: {"version": wheel_version(manifest, name), "commit": manifest[name]["commit"]} for name in checkouts(manifest)},
         "uses": {"pyodide": worker_constant("PYODIDE"), "onnxruntime-web": worker_constant("ONNXRUNTIME"),
                  "funground-cairo-wasm": manifest["release"]},
         "capabilities": worker_constant("CAPABILITIES"),

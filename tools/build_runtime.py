@@ -26,11 +26,12 @@ Standard library only; nothing is installed. It writes, under runner/runtime/ (g
     wheels/funground_physics-*.whl  funground-physics (S-482), built from the checkout given by --physics: pure Python, role
                    "funground-physics". worker.js installs it only for a sketch that imports funground_physics, with the next one
     wheels/box2d_python-*.whl  Box2D built for Pyodide (by funground-physics' build-engine workflow), from the folder given by
-                   --engine or from PHYSICS_RELEASE, at the SHA-256 in PHYSICS_ENGINE, role "box2d-python"; its licences are
+                   --box2d or from PHYSICS_RELEASE, at the SHA-256 in PHYSICS_ENGINE, role "box2d-python"; its licences are
                    in licences/. It is C and needs Pyodide's cffi, not numpy
     models.json    the model files funground-ml uses (address, size, SHA-256, and which two make each task), written from
                    ml/funground_ml/_models.py, so that the browser and the desktop check the same files; role "models"
-    manifest.json  every file with its role, size and SHA-256; worker.js installs the wheels it lists
+    manifest.json  every file with its role, size and SHA-256; worker.js installs the wheels it lists. Also the branch and commit of
+                   each checkout used ("funground", "funground-physics"), and whether it had uncommitted changes
 
 Why the files are copied here and not fetched from GitHub by the page: a release download carries no
 CORS header, so a browser page cannot read it.
@@ -80,7 +81,7 @@ SOLID_ENGINE = {
     "licences/LICENSE-nanobind-BSD-3-Clause.txt": "f305091a4e57805870b217a28ea4b1f16610eece8457d2370f822a9696b75836",
 }
 # The 2D engine of funground-physics (S-482): Box2D built for Pyodide by that repository's build-engine workflow, each file with its
-# SHA-256. The release address is where the maintainer publishes the workflow's artifact; until then --engine DIR (the artifact,
+# SHA-256. The release address is where the maintainer publishes the workflow's artifact; until then --box2d DIR (the artifact,
 # unpacked) is used, and checked against the same sums. The licences go beside the wheel.
 PHYSICS_RELEASE = "https://github.com/funground-hq/funground-physics/releases/download/box2d-wasm-v3.2.0rc1/"
 PHYSICS_ENGINE = {
@@ -392,7 +393,7 @@ def main() -> None:
     parser.add_argument("--funground", required=True, type=Path, help="a funground checkout (the branch to run in the browser)")
     parser.add_argument("--ml", type=Path, help="funground-ml's folder (default: ml/ in the funground checkout)")
     parser.add_argument("--physics", type=Path, help="a funground-physics checkout: adds its 2D library and Box2D (S-482)")
-    parser.add_argument("--engine", type=Path, help="with --physics: a folder holding Box2D's wheel and licences, instead of PHYSICS_RELEASE")
+    parser.add_argument("--box2d", type=Path, help="with --physics: a folder holding Box2D's wheel and licences, instead of PHYSICS_RELEASE")
     parser.add_argument("--out", type=Path, default=REPO / "runner" / "runtime", help="default: runner/runtime")
     parser.add_argument("--offline", action="store_true",
                         help="do not download: keep the C-extension wheels already in the output folder (checked against manifest.json)")
@@ -415,7 +416,7 @@ def main() -> None:
     solid_wheel = build_funground_wheel(root / "solid", wheels, licences=("LICENSE",), licence_root=root)
     engine = solid_engine(out, args.offline)
     physics_wheel = build_funground_wheel(args.physics.resolve(), wheels, licences=("LICENSE",)) if args.physics else None
-    box2d = physics_engine(out, args.offline, args.engine) if args.physics else []
+    box2d = physics_engine(out, args.offline, args.box2d) if args.physics else []
     models_table = write_models_table(ml, out)
     count = copy_examples(root, examples)
     fonts = copy_fonts(root, out / "fonts")
@@ -442,6 +443,8 @@ def main() -> None:
                "sha256": sha256(f.read_bytes())} for f in fonts]
     files.append({"name": completions.name, "role": "completions", "size": completions.stat().st_size, "sha256": sha256(completions.read_bytes())})
     manifest = {"funground": git_state(root), "release": RELEASE, "solid_release": SOLID_RELEASE, "files": files, "examples": count}
+    if args.physics:
+        manifest["funground-physics"] = git_state(args.physics.resolve())
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     for f in files:
         print(f"{f['size']:>9,}  {f['name']}")
