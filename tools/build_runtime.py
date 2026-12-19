@@ -23,6 +23,11 @@ Standard library only; nothing is installed. It writes, under runner/runtime/ (g
                    "funground-solid". worker.js installs it only for a sketch that imports solid, with the next one
     wheels/manifold3d-*.whl  the engine funground-solid uses, from the funground-manifold-wasm release, at the SHA-256 in
                    SOLID_ENGINE, role "manifold3d"; its licences are in licences/, role "licence"
+    wheels/funground_physics-*.whl  funground-physics (S-482), built from the checkout given by --physics: pure Python, role
+                   "funground-physics". worker.js installs it only for a sketch that imports funground_physics, with the next one
+    wheels/box2d_python-*.whl  Box2D built for Pyodide (by funground-physics' build-engine workflow), from the folder given by
+                   --engine or from PHYSICS_RELEASE, at the SHA-256 in PHYSICS_ENGINE, role "box2d-python"; its licences are
+                   in licences/. It is C and needs Pyodide's cffi, not numpy
     models.json    the model files funground-ml uses (address, size, SHA-256, and which two make each task), written from
                    ml/funground_ml/_models.py, so that the browser and the desktop check the same files; role "models"
     manifest.json  every file with its role, size and SHA-256; worker.js installs the wheels it lists
@@ -73,6 +78,15 @@ SOLID_ENGINE = {
     "wheels/manifold3d-4.0.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl": "f2daf44dce119e47b39b0cd847add995d496f2cf4871333757c2f3134b97ccf3",
     "licences/LICENSE-manifold3d-Apache-2.0.txt": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     "licences/LICENSE-nanobind-BSD-3-Clause.txt": "f305091a4e57805870b217a28ea4b1f16610eece8457d2370f822a9696b75836",
+}
+# The 2D engine of funground-physics (S-482): Box2D built for Pyodide by that repository's build-engine workflow, each file with its
+# SHA-256. The release address is where the maintainer publishes the workflow's artifact; until then --engine DIR (the artifact,
+# unpacked) is used, and checked against the same sums. The licences go beside the wheel.
+PHYSICS_RELEASE = "https://github.com/funground-hq/funground-physics/releases/download/box2d-wasm-v3.2.0rc1/"
+PHYSICS_ENGINE = {
+    "wheels/box2d_python-3.2.0rc1-cp314-cp314-pyemscripten_2026_0_wasm32.whl": "177ed82680f6ccc19f0623589229803e7456bd719fdfd1b7e0133a3212350d90",
+    "licences/box2d_python-3.2.0rc1-LICENSE": "72abbaea8f4775f6dca1aa5379a944ea99300f85e672b663141d80f38309bbb8",
+    "licences/box2d_python-3.2.0rc1-LICENSE-Box2D": "68a3e676d7e94093b102d5cba0d4e04af812040d6f230c3db67a6664574e43d2",
 }
 ZIP_TIME = (2026, 1, 1, 0, 0, 0)                               # fixed, so the same source gives the same wheel
 FONT_SUFFIXES = (".ttf", ".otf", ".ttc")                       # the bundled fonts: left out of the wheel, served from fonts/
@@ -165,6 +179,28 @@ def solid_engine(out: Path, offline: bool) -> list[Path]:
             data = fetch(SOLID_RELEASE + target.name)
             if sha256(data) != digest:
                 raise SystemExit(f"{target.name}: SHA-256 does not match SOLID_ENGINE")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        found.append(target)
+    return found
+
+
+def physics_engine(out: Path, offline: bool, folder: Path | None) -> list[Path]:
+    """Box2D's wheel and licences (PHYSICS_ENGINE) under *out*, each checked against its pinned SHA-256. An existing file with the
+    right hash is kept; otherwise it is copied from *folder* (the workflow's artifact, unpacked) or downloaded from PHYSICS_RELEASE."""
+    found = []
+    for name, digest in PHYSICS_ENGINE.items():
+        target = out / name
+        if not (target.exists() and sha256(target.read_bytes()) == digest):
+            if folder is not None:
+                data = (folder / (Path(name).name if name.startswith("wheels/") else name)).read_bytes()
+            elif offline:
+                raise SystemExit(f"{name} is missing or differs from PHYSICS_ENGINE: build once without --offline")
+            else:
+                print(f"downloading {target.name}")
+                data = fetch(PHYSICS_RELEASE + target.name)
+            if sha256(data) != digest:
+                raise SystemExit(f"{target.name}: SHA-256 does not match PHYSICS_ENGINE")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         found.append(target)
@@ -355,6 +391,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--funground", required=True, type=Path, help="a funground checkout (the branch to run in the browser)")
     parser.add_argument("--ml", type=Path, help="funground-ml's folder (default: ml/ in the funground checkout)")
+    parser.add_argument("--physics", type=Path, help="a funground-physics checkout: adds its 2D library and Box2D (S-482)")
+    parser.add_argument("--engine", type=Path, help="with --physics: a folder holding Box2D's wheel and licences, instead of PHYSICS_RELEASE")
     parser.add_argument("--out", type=Path, default=REPO / "runner" / "runtime", help="default: runner/runtime")
     parser.add_argument("--offline", action="store_true",
                         help="do not download: keep the C-extension wheels already in the output folder (checked against manifest.json)")
@@ -366,7 +404,7 @@ def main() -> None:
     if examples.exists():
         shutil.rmtree(examples)
     examples.mkdir()
-    for old in [*wheels.glob("funground-*.whl"), *wheels.glob("funground_ml-*.whl"), *wheels.glob("funground_solid-*.whl")]:
+    for old in [*wheels.glob("funground-*.whl"), *wheels.glob("funground_physics-*.whl"), *wheels.glob("funground_ml-*.whl"), *wheels.glob("funground_solid-*.whl")]:
         old.unlink()
     ml = (args.ml or root / "ml").resolve()
 
@@ -376,6 +414,8 @@ def main() -> None:
     ml_wheel = build_funground_wheel(ml, wheels, licences=("LICENSE",), licence_root=root)
     solid_wheel = build_funground_wheel(root / "solid", wheels, licences=("LICENSE",), licence_root=root)
     engine = solid_engine(out, args.offline)
+    physics_wheel = build_funground_wheel(args.physics.resolve(), wheels, licences=("LICENSE",)) if args.physics else None
+    box2d = physics_engine(out, args.offline, args.engine) if args.physics else []
     models_table = write_models_table(ml, out)
     count = copy_examples(root, examples)
     fonts = copy_fonts(root, out / "fonts")
@@ -392,6 +432,11 @@ def main() -> None:
     files.append({"name": f"wheels/{solid_wheel.name}", "role": "funground-solid", "size": solid_wheel.stat().st_size, "sha256": sha256(solid_wheel.read_bytes())})
     files += [{"name": f.relative_to(out).as_posix(), "role": "manifold3d" if f.suffix == ".whl" else "licence",
                "size": f.stat().st_size, "sha256": sha256(f.read_bytes())} for f in engine]
+    if physics_wheel:
+        files.append({"name": f"wheels/{physics_wheel.name}", "role": "funground-physics", "size": physics_wheel.stat().st_size,
+                      "sha256": sha256(physics_wheel.read_bytes())})
+        files += [{"name": f.relative_to(out).as_posix(), "role": "box2d-python" if f.suffix == ".whl" else "licence",
+                   "size": f.stat().st_size, "sha256": sha256(f.read_bytes())} for f in box2d]
     files.append({"name": models_table.name, "role": "models", "size": models_table.stat().st_size, "sha256": sha256(models_table.read_bytes())})
     files += [{"name": f"fonts/{f.name}", "role": "font", "font": f.name[:-len(FONT_URL_SUFFIX)], "size": f.stat().st_size,
                "sha256": sha256(f.read_bytes())} for f in fonts]

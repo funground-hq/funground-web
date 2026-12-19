@@ -120,6 +120,8 @@ const ONNXRUNTIME = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/";
 //   solids:   `from funground import solid` imports funground-solid, which needs manifold3d (both wheels from our runtime folder)
 //             and numpy (S-451). Its relief() and lithophane() read a picture inside the library, so they need the pictures group's
 //             packages though the sketch calls no picture function.
+//   physics:  `from funground_physics import World` imports funground-physics (pure Python) on Box2D, which is C compiled for Pyodide, and
+//             Box2D calls it through cffi (S-482). 2D needs no numpy. Both wheels come from our runtime folder.
 const importsLibrary = (name) => [
   new RegExp(String.raw`\bfrom\s+funground\s+import\s+(?:\([^)]*\b${name}\b|[^\n#]*\b${name}\b)`),   // from funground import camera, ml    (also in brackets)
   new RegExp(String.raw`\bfrom\s+funground\.${name}\s+import\b`), new RegExp(String.raw`\bimport\s+funground\.${name}\b`),
@@ -131,6 +133,7 @@ const ON_DEMAND = [
   { wheels: ["funground-ml"], matches: importsLibrary("ml") },
   { packages: ["numpy"], wheels: ["manifold3d", "funground-solid"], matches: importsLibrary("solid") },
   { packages: ["pygame-ce", "pillow"], calls: ["relief", "lithophane"] },
+  { packages: ["cffi"], wheels: ["box2d-python", "funground-physics"], matches: importsLibrary("physics") },
 ];
 
 // What the sources (the sketch, and the .py files beside it) need: Pyodide packages and wheels of our own, each once.
