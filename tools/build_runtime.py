@@ -23,6 +23,10 @@ Standard library only; nothing is installed. It writes, under runner/runtime/ (g
                    "funground-solid". worker.js installs it only for a sketch that imports solid, with the next one
     wheels/manifold3d-*.whl  the engine funground-solid uses, from the funground-manifold-wasm release, at the SHA-256 in
                    SOLID_ENGINE, role "manifold3d"; its licences are in licences/, role "licence"
+    wheels/funground_circuits-*.whl  funground-circuits (S-483), built from a funground-circuits checkout (--circuits): pure Python, role
+                   "funground-circuits". worker.js installs it only for a sketch that imports funground_circuits, with Repath
+    repath/        Repath's WebAssembly (roles "repath-js" and "repath-wasm"), from the funground-circuits build-engine workflow's
+                   artifact (--repath, or REPATH_RELEASE once its release is made), with its licences (role "licence")
     models.json    the model files funground-ml uses (address, size, SHA-256, and which two make each task), written from
                    ml/funground_ml/_models.py, so that the browser and the desktop check the same files; role "models"
     manifest.json  every file with its role, size and SHA-256; worker.js installs the wheels it lists
@@ -73,6 +77,17 @@ SOLID_ENGINE = {
     "wheels/manifold3d-4.0.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl": "f2daf44dce119e47b39b0cd847add995d496f2cf4871333757c2f3134b97ccf3",
     "licences/LICENSE-manifold3d-Apache-2.0.txt": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     "licences/LICENSE-nanobind-BSD-3-Clause.txt": "f305091a4e57805870b217a28ea4b1f16610eece8457d2370f822a9696b75836",
+}
+# The engine of the circuits library (S-483): Repath built for the browser by funground-circuits' build-engine workflow. Once its
+# release is published, REPATH_RELEASE is its address and REPATH_ENGINE has each file's name there and SHA-256; until then
+# --repath names the downloaded artifact's folder. The names under repath/ and licences/ are where the files go in the runtime.
+REPATH_RELEASE = None
+REPATH_ENGINE: dict[str, str] = {}
+REPATH_FILES = {                                                  # file in the artifact -> (file in the runtime, role)
+    "web/repath_wasm.js": ("repath/repath_wasm.js", "repath-js"),
+    "web/repath_wasm_bg.wasm": ("repath/repath_wasm_bg.wasm", "repath-wasm"),
+    "licences/LICENSE-repath-MIT.txt": ("licences/LICENSE-repath-MIT.txt", "licence"),
+    "licences/THIRD_PARTY_NOTICES.txt": ("licences/THIRD_PARTY_NOTICES-repath.txt", "licence"),
 }
 ZIP_TIME = (2026, 1, 1, 0, 0, 0)                               # fixed, so the same source gives the same wheel
 FONT_SUFFIXES = (".ttf", ".otf", ".ttc")                       # the bundled fonts: left out of the wheel, served from fonts/
@@ -168,6 +183,39 @@ def solid_engine(out: Path, offline: bool) -> list[Path]:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         found.append(target)
+    return found
+
+
+def repath_engine(out: Path, source: Path | None, offline: bool) -> list[tuple[Path, str]]:
+    """Repath's files under *out* (REPATH_FILES), with their roles. From *source*, the build-engine artifact's folder, whose own
+    SHA256SUMS each file must match; or, with none, from REPATH_RELEASE, each file checked against its SHA-256 in REPATH_ENGINE."""
+    found = []
+    sums = {}
+    if source:
+        for line in (source / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+            digest, _, name = line.partition("  ")
+            sums[name.removeprefix("./")] = digest
+    elif not (REPATH_RELEASE and REPATH_ENGINE):
+        raise SystemExit("Repath's release is not pinned yet (REPATH_RELEASE): pass --repath, the build-engine artifact's folder")
+    for name, (target_name, role) in REPATH_FILES.items():
+        target = out / target_name
+        digest = sums.get(name) if source else REPATH_ENGINE[name]
+        if digest is None:
+            raise SystemExit(f"{name} is not in the artifact's SHA256SUMS")
+        if source:
+            data = (source / name).read_bytes()
+        elif target.exists() and sha256(target.read_bytes()) == digest:
+            data = target.read_bytes()
+        elif offline:
+            raise SystemExit(f"{target_name} is missing or differs from REPATH_ENGINE: build once without --offline")
+        else:
+            print(f"downloading {name}")
+            data = fetch(REPATH_RELEASE + name)
+        if sha256(data) != digest:
+            raise SystemExit(f"{name}: SHA-256 does not match {'the artifact' if source else 'REPATH_ENGINE'}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        found.append((target, role))
     return found
 
 
@@ -355,6 +403,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--funground", required=True, type=Path, help="a funground checkout (the branch to run in the browser)")
     parser.add_argument("--ml", type=Path, help="funground-ml's folder (default: ml/ in the funground checkout)")
+    parser.add_argument("--circuits", type=Path, help="a funground-circuits checkout: its package is built into a wheel and Repath's "
+                                                      "WebAssembly is added (S-483). Left out, the runtime has no circuits")
+    parser.add_argument("--repath", type=Path, help="the build-engine artifact's folder (default: REPATH_RELEASE's files, each at its pinned SHA-256)")
     parser.add_argument("--out", type=Path, default=REPO / "runner" / "runtime", help="default: runner/runtime")
     parser.add_argument("--offline", action="store_true",
                         help="do not download: keep the C-extension wheels already in the output folder (checked against manifest.json)")
@@ -366,7 +417,8 @@ def main() -> None:
     if examples.exists():
         shutil.rmtree(examples)
     examples.mkdir()
-    for old in [*wheels.glob("funground-*.whl"), *wheels.glob("funground_ml-*.whl"), *wheels.glob("funground_solid-*.whl")]:
+    for old in [*wheels.glob("funground-*.whl"), *wheels.glob("funground_ml-*.whl"), *wheels.glob("funground_solid-*.whl"),
+                *wheels.glob("funground_circuits-*.whl")]:
         old.unlink()
     ml = (args.ml or root / "ml").resolve()
 
@@ -376,6 +428,10 @@ def main() -> None:
     ml_wheel = build_funground_wheel(ml, wheels, licences=("LICENSE",), licence_root=root)
     solid_wheel = build_funground_wheel(root / "solid", wheels, licences=("LICENSE",), licence_root=root)
     engine = solid_engine(out, args.offline)
+    circuits_wheel = build_funground_wheel(args.circuits.resolve(), wheels, licences=("LICENSE",)) if args.circuits else None
+    repath = repath_engine(out, args.repath.resolve() if args.repath else None, args.offline) if args.circuits else []
+    if not args.circuits:
+        shutil.rmtree(out / "repath", ignore_errors=True)               # an older build's engine: the manifest no longer lists it
     models_table = write_models_table(ml, out)
     count = copy_examples(root, examples)
     fonts = copy_fonts(root, out / "fonts")
@@ -392,6 +448,10 @@ def main() -> None:
     files.append({"name": f"wheels/{solid_wheel.name}", "role": "funground-solid", "size": solid_wheel.stat().st_size, "sha256": sha256(solid_wheel.read_bytes())})
     files += [{"name": f.relative_to(out).as_posix(), "role": "manifold3d" if f.suffix == ".whl" else "licence",
                "size": f.stat().st_size, "sha256": sha256(f.read_bytes())} for f in engine]
+    if circuits_wheel:
+        files.append({"name": f"wheels/{circuits_wheel.name}", "role": "funground-circuits", "size": circuits_wheel.stat().st_size,
+                      "sha256": sha256(circuits_wheel.read_bytes())})
+    files += [{"name": f.relative_to(out).as_posix(), "role": role, "size": f.stat().st_size, "sha256": sha256(f.read_bytes())} for f, role in repath]
     files.append({"name": models_table.name, "role": "models", "size": models_table.stat().st_size, "sha256": sha256(models_table.read_bytes())})
     files += [{"name": f"fonts/{f.name}", "role": "font", "font": f.name[:-len(FONT_URL_SUFFIX)], "size": f.stat().st_size,
                "sha256": sha256(f.read_bytes())} for f in fonts]

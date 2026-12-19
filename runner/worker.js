@@ -120,6 +120,8 @@ const ONNXRUNTIME = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/";
 //   solids:   `from funground import solid` imports funground-solid, which needs manifold3d (both wheels from our runtime folder)
 //             and numpy (S-451). Its relief() and lithophane() read a picture inside the library, so they need the pictures group's
 //             packages though the sketch calls no picture function.
+//   circuits: `import funground_circuits` installs funground-circuits (pure Python, from our runtime folder) and loads Repath's
+//             WebAssembly, which the circuits are solved by (S-483): `engines` names what `loadEngines` registers as a JS module.
 const importsLibrary = (name) => [
   new RegExp(String.raw`\bfrom\s+funground\s+import\s+(?:\([^)]*\b${name}\b|[^\n#]*\b${name}\b)`),   // from funground import camera, ml    (also in brackets)
   new RegExp(String.raw`\bfrom\s+funground\.${name}\s+import\b`), new RegExp(String.raw`\bimport\s+funground\.${name}\b`),
@@ -131,21 +133,23 @@ const ON_DEMAND = [
   { wheels: ["funground-ml"], matches: importsLibrary("ml") },
   { packages: ["numpy"], wheels: ["manifold3d", "funground-solid"], matches: importsLibrary("solid") },
   { packages: ["pygame-ce", "pillow"], calls: ["relief", "lithophane"] },
+  { wheels: ["funground-circuits"], engines: ["repath"], matches: [/\b(?:from|import)\s+funground_circuits\b/] },
 ];
 
 // What the sources (the sketch, and the .py files beside it) need: Pyodide packages and wheels of our own, each once.
 function neededFor(sources) {
-  const packages = new Set(), wheels = new Set();
-  for (const { packages: pyodide = [], wheels: own = [], calls = [], contains = [], matches = [] } of ON_DEMAND) {
+  const packages = new Set(), wheels = new Set(), engines = new Set();
+  for (const { packages: pyodide = [], wheels: own = [], engines: wasm = [], calls = [], contains = [], matches = [] } of ON_DEMAND) {
     const wanted = sources.some((source) =>
       (calls.length > 0 && new RegExp(String.raw`\b(${calls.join("|")})\s*\(`).test(source))
       || contains.some((text) => source.includes(text)) || matches.some((pattern) => pattern.test(source)));
     if (wanted) {
       pyodide.forEach((name) => packages.add(name));
       own.forEach((name) => wheels.add(name));
+      wasm.forEach((name) => engines.add(name));
     }
   }
-  return { packages: [...packages], wheels: [...wheels] };
+  return { packages: [...packages], wheels: [...wheels], engines: [...engines] };
 }
 
 let py = null;
@@ -841,6 +845,7 @@ async function run({ source, filename, width, height, scale, files, seed, stdin,
   const needed = neededFor(sources);
   await py.loadPackage(needed.packages, { messageCallback: console.log, errorCallback: console.error });   // none for most sketches
   await installWheels(needed.wheels);
+  await loadEngines(needed.engines);
   if (thisRun !== newestRun) return;                                       // and during these two
   const { Session } = py.pyimport("funground.web");
   session = Session(width, height, scale, postFrame, postSound, postMicrophoneRequest, postCameraRequest,
@@ -911,6 +916,23 @@ async function installWheels(roles) {
   py.globals.set("own_wheels", urls);
   await py.runPythonAsync("import micropip\nawait micropip.install(list(own_wheels), deps=False)");
   wanted.forEach((role) => installed.add(role));
+}
+
+// WebAssembly engines of our own, each loaded once and registered as a JS module, which is how Python reaches it (S-483: Repath,
+// `import repath_wasm`). The manifest has the engine's script (wasm-bindgen's ES module) and its binary, by role.
+const loadedEngines = new Set();
+async function loadEngines(names) {
+  for (const name of names.filter((name) => !loadedEngines.has(name))) {
+    const url = (role) => {
+      const file = runtimeFolder.manifest.files.find((f) => f.role === role);
+      if (!file) throw new Error(`the runtime has no ${role} file: build it with tools/build_runtime.py`);
+      return new URL(file.name, runtimeFolder.url).href;
+    };
+    const engine = await import(url(`${name}-js`));
+    await engine.default({ module_or_path: url(`${name}-wasm`) });
+    py.registerJsModule(`${name}_wasm`, engine);
+    loadedEngines.add(name);
+  }
 }
 
 function step({ now }) {
