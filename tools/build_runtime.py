@@ -28,10 +28,14 @@ Standard library only; nothing is installed. It writes, under runner/runtime/ (g
     wheels/box2d_python-*.whl  Box2D built for Pyodide (by funground-physics' build-engine workflow), from the folder given by
                    --box2d or from PHYSICS_RELEASE, at the SHA-256 in PHYSICS_ENGINE, role "box2d-python"; its licences are
                    in licences/. It is C and needs Pyodide's cffi, not numpy
+    wheels/funground_circuits-*.whl  funground-circuits (S-483), built from a funground-circuits checkout (--circuits): pure Python, role
+                   "funground-circuits". worker.js installs it only for a sketch that imports funground_circuits, with Repath
+    repath/        Repath's WebAssembly (roles "repath-js" and "repath-wasm"), from the funground-circuits build-engine workflow's
+                   artifact (--repath), or from REPATH_RELEASE, at the SHA-256 in REPATH_ENGINE, with its licences (role "licence")
     models.json    the model files funground-ml uses (address, size, SHA-256, and which two make each task), written from
                    ml/funground_ml/_models.py, so that the browser and the desktop check the same files; role "models"
     manifest.json  every file with its role, size and SHA-256; worker.js installs the wheels it lists. Also the branch and commit of
-                   each checkout used ("funground", "funground-physics"), and whether it had uncommitted changes
+                   each checkout used ("funground", "funground-physics", "funground-circuits"), and whether it had uncommitted changes
 
 Why the files are copied here and not fetched from GitHub by the page: a release download carries no
 CORS header, so a browser page cannot read it.
@@ -88,6 +92,23 @@ PHYSICS_ENGINE = {
     "wheels/box2d_python-3.2.0rc1-cp314-cp314-pyemscripten_2026_0_wasm32.whl": "177ed82680f6ccc19f0623589229803e7456bd719fdfd1b7e0133a3212350d90",
     "licences/box2d_python-3.2.0rc1-LICENSE": "72abbaea8f4775f6dca1aa5379a944ea99300f85e672b663141d80f38309bbb8",
     "licences/box2d_python-3.2.0rc1-LICENSE-Box2D": "68a3e676d7e94093b102d5cba0d4e04af812040d6f230c3db67a6664574e43d2",
+}
+# The engine of the circuits library (S-483): Repath built for the browser by funground-circuits' build-engine workflow (run 50501171834),
+# each file with its SHA-256. A release's files have no folders, so each is there by a bare name (distinct within the release). The release
+# address is where the maintainer publishes the workflow's artifact; until then --repath DIR (the artifact, unpacked) is used, and checked
+# against the same sums. REPATH_FILES: the name in the release -> (the path in the artifact, the path in the runtime, the role).
+REPATH_RELEASE = "https://github.com/funground-hq/funground-circuits/releases/download/repath-wasm-v0.1.0/"
+REPATH_ENGINE = {
+    "repath_wasm.js": "1c63e09a602844c23c0fc3e0a0a8e34b3b46a19277bfdc75e563baf6873cd7a9",
+    "repath_wasm_bg.wasm": "2a0fafc086ba37d559310b233bcf734360c4d24eb7b7d478b1d4533bedc7ec98",
+    "LICENSE-repath-MIT.txt": "e2b38a188a44256e7674b5da7ef30bcf1193fc157b57e4ed4d718fd241fa23ff",
+    "THIRD_PARTY_NOTICES-repath.txt": "7922262927709505056019503221e93e6eda484b67ab8b89d74ad98888cf0beb",
+}
+REPATH_FILES = {
+    "repath_wasm.js": ("web/repath_wasm.js", "repath/repath_wasm.js", "repath-js"),
+    "repath_wasm_bg.wasm": ("web/repath_wasm_bg.wasm", "repath/repath_wasm_bg.wasm", "repath-wasm"),
+    "LICENSE-repath-MIT.txt": ("licences/LICENSE-repath-MIT.txt", "licences/LICENSE-repath-MIT.txt", "licence"),
+    "THIRD_PARTY_NOTICES-repath.txt": ("licences/THIRD_PARTY_NOTICES.txt", "licences/THIRD_PARTY_NOTICES-repath.txt", "licence"),
 }
 ZIP_TIME = (2026, 1, 1, 0, 0, 0)                               # fixed, so the same source gives the same wheel
 FONT_SUFFIXES = (".ttf", ".otf", ".ttc")                       # the bundled fonts: left out of the wheel, served from fonts/
@@ -205,6 +226,29 @@ def physics_engine(out: Path, offline: bool, folder: Path | None) -> list[Path]:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         found.append(target)
+    return found
+
+
+def repath_engine(out: Path, source: Path | None, offline: bool) -> list[tuple[Path, str]]:
+    """Repath's files under *out* (REPATH_FILES), with their roles, each checked against its pinned SHA-256 in REPATH_ENGINE. An existing
+    file with the right hash is kept; otherwise it is copied from *source* (the build-engine artifact, unpacked) or downloaded from
+    REPATH_RELEASE, where a release's files have no folders: each is there by its bare name."""
+    found = []
+    for name, (in_artifact, target_name, role) in REPATH_FILES.items():
+        target, digest = out / target_name, REPATH_ENGINE[name]
+        if not (target.exists() and sha256(target.read_bytes()) == digest):
+            if source is not None:
+                data = (source / in_artifact).read_bytes()
+            elif offline:
+                raise SystemExit(f"{target_name} is missing or differs from REPATH_ENGINE: build once without --offline")
+            else:
+                print(f"downloading {name}")
+                data = fetch(REPATH_RELEASE + name)
+            if sha256(data) != digest:
+                raise SystemExit(f"{name}: SHA-256 does not match REPATH_ENGINE")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        found.append((target, role))
     return found
 
 
@@ -394,6 +438,9 @@ def main() -> None:
     parser.add_argument("--ml", type=Path, help="funground-ml's folder (default: ml/ in the funground checkout)")
     parser.add_argument("--physics", type=Path, help="a funground-physics checkout: adds its 2D library and Box2D (S-482)")
     parser.add_argument("--box2d", type=Path, help="with --physics: a folder holding Box2D's wheel and licences, instead of PHYSICS_RELEASE")
+    parser.add_argument("--circuits", type=Path, help="a funground-circuits checkout: its package is built into a wheel and Repath's "
+                                                      "WebAssembly is added (S-483). Left out, the runtime has no circuits")
+    parser.add_argument("--repath", type=Path, help="with --circuits: the build-engine artifact's folder (unpacked), instead of REPATH_RELEASE; its files are checked against REPATH_ENGINE")
     parser.add_argument("--out", type=Path, default=REPO / "runner" / "runtime", help="default: runner/runtime")
     parser.add_argument("--offline", action="store_true",
                         help="do not download: keep the C-extension wheels already in the output folder (checked against manifest.json)")
@@ -405,7 +452,8 @@ def main() -> None:
     if examples.exists():
         shutil.rmtree(examples)
     examples.mkdir()
-    for old in [*wheels.glob("funground-*.whl"), *wheels.glob("funground_physics-*.whl"), *wheels.glob("funground_ml-*.whl"), *wheels.glob("funground_solid-*.whl")]:
+    for old in [*wheels.glob("funground-*.whl"), *wheels.glob("funground_physics-*.whl"), *wheels.glob("funground_ml-*.whl"),
+                *wheels.glob("funground_solid-*.whl"), *wheels.glob("funground_circuits-*.whl")]:
         old.unlink()
     ml = (args.ml or root / "ml").resolve()
 
@@ -417,6 +465,10 @@ def main() -> None:
     engine = solid_engine(out, args.offline)
     physics_wheel = build_funground_wheel(args.physics.resolve(), wheels, licences=("LICENSE",)) if args.physics else None
     box2d = physics_engine(out, args.offline, args.box2d) if args.physics else []
+    circuits_wheel = build_funground_wheel(args.circuits.resolve(), wheels, licences=("LICENSE",)) if args.circuits else None
+    repath = repath_engine(out, args.repath.resolve() if args.repath else None, args.offline) if args.circuits else []
+    if not args.circuits:
+        shutil.rmtree(out / "repath", ignore_errors=True)               # an older build's engine: the manifest no longer lists it
     models_table = write_models_table(ml, out)
     count = copy_examples(root, examples)
     fonts = copy_fonts(root, out / "fonts")
@@ -438,6 +490,10 @@ def main() -> None:
                       "sha256": sha256(physics_wheel.read_bytes())})
         files += [{"name": f.relative_to(out).as_posix(), "role": "box2d-python" if f.suffix == ".whl" else "licence",
                    "size": f.stat().st_size, "sha256": sha256(f.read_bytes())} for f in box2d]
+    if circuits_wheel:
+        files.append({"name": f"wheels/{circuits_wheel.name}", "role": "funground-circuits", "size": circuits_wheel.stat().st_size,
+                      "sha256": sha256(circuits_wheel.read_bytes())})
+    files += [{"name": f.relative_to(out).as_posix(), "role": role, "size": f.stat().st_size, "sha256": sha256(f.read_bytes())} for f, role in repath]
     files.append({"name": models_table.name, "role": "models", "size": models_table.stat().st_size, "sha256": sha256(models_table.read_bytes())})
     files += [{"name": f"fonts/{f.name}", "role": "font", "font": f.name[:-len(FONT_URL_SUFFIX)], "size": f.stat().st_size,
                "sha256": sha256(f.read_bytes())} for f in fonts]
@@ -445,6 +501,8 @@ def main() -> None:
     manifest = {"funground": git_state(root), "release": RELEASE, "solid_release": SOLID_RELEASE, "files": files, "examples": count}
     if args.physics:
         manifest["funground-physics"] = git_state(args.physics.resolve())
+    if args.circuits:
+        manifest["funground-circuits"] = git_state(args.circuits.resolve())
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     for f in files:
         print(f"{f['size']:>9,}  {f['name']}")

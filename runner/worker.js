@@ -122,6 +122,8 @@ const ONNXRUNTIME = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/";
 //             packages though the sketch calls no picture function.
 //   physics:  `from funground_physics import World` imports funground-physics (pure Python) on Box2D, which is C compiled for Pyodide, and
 //             Box2D calls it through cffi (S-482). 2D needs no numpy. Both wheels come from our runtime folder.
+//   circuits: `import funground_circuits` installs funground-circuits (pure Python, from our runtime folder) and loads Repath's
+//             WebAssembly, which the circuits are solved by (S-483): `engines` names what `loadEngines` registers as a JS module.
 const LINE = String.raw`(?:[^\n#\\]|\\\r?\n)*`;                           // the rest of a line of code, going on after a backslash at its end
 const importsLibrary = (name) => [
   new RegExp(String.raw`\bfrom\s+funground\s+import\s+(?:\([^)]*|${LINE})\b${name}\b`),   // from funground import camera, ml    (also in brackets)
@@ -135,21 +137,23 @@ const ON_DEMAND = [
   { packages: ["numpy"], wheels: ["manifold3d", "funground-solid"], matches: importsLibrary("solid") },
   { packages: ["pygame-ce", "pillow"], calls: ["relief", "lithophane"] },
   { packages: ["cffi"], wheels: ["box2d-python", "funground-physics"], matches: importsLibrary("physics") },
+  { wheels: ["funground-circuits"], engines: ["repath"], matches: importsLibrary("circuits") },
 ];
 
 // What the sources (the sketch, and the .py files beside it) need: Pyodide packages and wheels of our own, each once.
 function neededFor(sources) {
-  const packages = new Set(), wheels = new Set();
-  for (const { packages: pyodide = [], wheels: own = [], calls = [], contains = [], matches = [] } of ON_DEMAND) {
+  const packages = new Set(), wheels = new Set(), engines = new Set();
+  for (const { packages: pyodide = [], wheels: own = [], engines: wasm = [], calls = [], contains = [], matches = [] } of ON_DEMAND) {
     const wanted = sources.some((source) =>
       (calls.length > 0 && new RegExp(String.raw`\b(${calls.join("|")})\s*\(`).test(source))
       || contains.some((text) => source.includes(text)) || matches.some((pattern) => pattern.test(source)));
     if (wanted) {
       pyodide.forEach((name) => packages.add(name));
       own.forEach((name) => wheels.add(name));
+      wasm.forEach((name) => engines.add(name));
     }
   }
-  return { packages: [...packages], wheels: [...wheels] };
+  return { packages: [...packages], wheels: [...wheels], engines: [...engines] };
 }
 
 let py = null;
@@ -909,13 +913,15 @@ async function check({ source, filename = "main.py", stdin, files, tests }) {
 // going, and the next sketch's waits for it, so nothing is fetched twice. A download that fails gives the learner one sentence (the
 // details are in the console), and the next run tries again. Another kind of thing to load belongs beside installWheels (S-482).
 let lastLoad = Promise.resolve();
-function loadOnDemand({ packages, wheels }) {
-  if (!packages.length && !wheels.length) return undefined;                // most sketches
+function loadOnDemand({ packages, wheels, engines }) {
+  if (!packages.length && !wheels.length && !engines.length) return undefined;   // most sketches
   wheels.forEach(runtimeFile);                                             // a runtime built without one says so: no download has failed
+  engines.forEach((name) => ENGINE_ROLES.forEach((role) => runtimeFile(`${name}-${role}`)));
   const load = lastLoad.then(async () => {
     try {
       await loadDistributionPackages(packages);
       await installWheels(wheels);
+      await loadEngines(engines);
     } catch (error) {
       if (causedByStop(error)) throw error;                                // on an isolated page, Stop interrupts an install too
       console.error(error);
@@ -948,6 +954,19 @@ async function installWheels(roles) {
   py.globals.set("own_wheels", wanted.map(runtimeFile));
   await py.runPythonAsync("import micropip\nawait micropip.install(list(own_wheels), deps=False)");
   wanted.forEach((role) => installed.add(role));
+}
+
+// WebAssembly engines of our own, each loaded once and registered as a JS module, which is how Python reaches it (S-483: Repath,
+// `import repath_wasm`). The manifest has the engine's script (wasm-bindgen's ES module) and its binary, by role.
+const ENGINE_ROLES = ["js", "wasm"];
+const loadedEngines = new Set();
+async function loadEngines(names) {
+  for (const name of names.filter((name) => !loadedEngines.has(name))) {
+    const engine = await import(runtimeFile(`${name}-js`));
+    await engine.default({ module_or_path: runtimeFile(`${name}-wasm`) });
+    py.registerJsModule(`${name}_wasm`, engine);
+    loadedEngines.add(name);
+  }
 }
 
 function step({ now }) {

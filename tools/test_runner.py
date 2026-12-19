@@ -4,6 +4,7 @@ r"""Test the browser runner in headless Chrome (story S-153).
     ... --only-stop   (only the stop pages of S-241: a busy sketch with and without the isolation headers, about 2 minutes)
     ... --only-solid   (only S-451's page: the solid library and its gallery examples)
     ... --only-physics --physics DIR [--cpu-throttle 1]   (only S-482's pages: funground-physics' examples in Play, and their speeds)
+    ... --only-circuits --circuits <funground-circuits checkout> [--cpu-throttle 1 --cpu-throttle 4]   (only S-483's page: the Night light in Play, measured)
     ... --only-downloads   (only downloads.html: the libraries loaded on demand, with their downloads failing, about 30 s)
     ... --only-first-start   (only S-432's page: the very first sketch stopped while it starts, about 30 s)
 
@@ -570,6 +571,47 @@ def check_first_start(page: dict | None) -> dict[str, bool]:
     }
 
 
+CIRCUITS_FPS_TARGET = 30                                       # frames a second the Night light should reach at normal speed (S-483)
+
+def run_circuits(args, rates: list[int]) -> tuple[dict, dict[str, bool]]:
+    """S-483: circuits.html, a Chrome for each CPU slowdown of the page, with the funground-circuits checkout's examples served at
+    /circuits-examples/. Returns the pages by slowdown, and the checks. The last dark frame of each is kept in tests/out/."""
+    folders = {"/circuits-examples/": args.circuits.resolve() / "examples"}
+    pages, checks = {}, {}
+    for rate in rates:
+        pages[rate] = run_chrome_page("circuits.html", args.timeout, rate, folders)
+        data = (pages[rate] or {}).pop("snapshot", None)
+        if data:
+            (REPO / "tests" / "out").mkdir(parents=True, exist_ok=True)
+            (REPO / "tests" / "out" / f"circuits_x{rate}.png").write_bytes(base64.b64decode(data.split(",", 1)[1]))
+        checks.update(check_circuits(pages[rate], rate))
+    checks.update(check_circuits_commit(git_commit(args.circuits)))
+    return pages, checks
+
+
+def check_circuits_commit(commit: str) -> dict[str, bool]:
+    """The runtime's manifest names the commit funground-circuits was built from."""
+    manifest = json.loads((REPO / "runner" / "runtime" / "manifest.json").read_text(encoding="utf-8"))
+    return {"circuits: the manifest names the commit funground-circuits was built from": manifest.get("funground-circuits", {}).get("commit") == commit}
+
+
+def check_circuits(page: dict | None, rate: int) -> dict[str, bool]:
+    """S-483: circuits load only for a sketch that imports them, once; the Night light runs unchanged and its slider switches the LED.
+    The frame rate is measured and reported by the caller, never a check (the target is stated and a miss is reported)."""
+    if page is None or page.get("fatal"):
+        return {f"circuits x{rate}: the page finished": False}
+    led = page.get("led", {})
+    checks = {
+        "a sketch without circuits asks for nothing of circuits or Repath": page["plain"]["ok"] and page["plain"]["requests"] == [],
+        "the Night light runs": page["first"]["ok"] and page["first"]["frames"] > 0,
+        "the first run loads the circuits wheel, Repath's script and its binary": page["first"]["ok"] and len(page["first"]["requests"]) == 3,
+        "the next run loads nothing": page["again"]["ok"] and page["again"]["requests"] == [],
+        "the slider to dark lights the LED": led.get("dark", 0) > led.get("start", 0) + 50,
+        "the slider back to light puts it out": led.get("bright", 1 << 30) < led.get("dark", 0) / 4,
+    }
+    return {f"circuits x{rate}: {name}": ok for name, ok in checks.items()}
+
+
 def mesh_is_closed(data: bytes) -> bool:
     """Whether every mesh in a 3MF file is a closed solid facing outward, as a slicer needs: each edge of each triangle is
     met by exactly one other triangle, which runs along it the other way, and the volume is positive."""
@@ -740,6 +782,8 @@ def main() -> int:
                         help="only first_start.html (S-432): the very first sketch stopped while it starts, not isolated")
     parser.add_argument("--only-physics", action="store_true", help="only physics.html (S-482): the funground-physics examples; needs --physics")
     parser.add_argument("--only-downloads", action="store_true", help="only downloads.html (S-482): the libraries loaded on demand, with failing downloads")
+    parser.add_argument("--only-circuits", action="store_true", help="only circuits.html (S-483): the Night light in Play; needs --circuits")
+    parser.add_argument("--circuits", type=Path, help="the funground-circuits checkout the runtime was built with: its Night light is run too")
     parser.add_argument("--physics", type=Path, help="the funground-physics checkout the runtime was built with: its examples are run too")
     parser.add_argument("--example", action="append", help="physics: only this example (name without .py); repeatable")
     parser.add_argument("--cpu-throttle", type=int, action="append",
@@ -785,6 +829,12 @@ def main() -> int:
         page = run_batch([], False, args, out, {}, log_path, "first_start.html")
         checks = check_first_start(page)
         print(json.dumps({"page": page, "checks": checks}, indent=1))
+        return 0 if all(checks.values()) else 1
+    if args.only_circuits:
+        if not args.circuits:
+            parser.error("--only-circuits needs --circuits")
+        pages, checks = run_circuits(args, args.cpu_throttle or [1, 4])
+        print(json.dumps({"pages": pages, "checks": checks, "fps_target": CIRCUITS_FPS_TARGET}, indent=1))
         return 0 if all(checks.values()) else 1
     if args.only_solid:
         out.mkdir(parents=True, exist_ok=True)
@@ -849,6 +899,9 @@ def main() -> int:
         report["checks"].update(check_downloads(report["downloads"]))
         if args.physics:                                                                                   # S-482: and the physics pages
             report["physics"], checks = run_physics(args, [1])
+            report["checks"].update(checks)
+        if args.circuits:                                                                                  # S-483: and the Night light
+            report["circuits"], checks = run_circuits(args, [1])
             report["checks"].update(checks)
     report["checks"].update(check_sources(report.get("ready")))
     if not args.skip_scenarios:
