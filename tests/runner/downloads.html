@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>funground runner: downloads that fail</title>
+<body>
+<canvas id="canvas" width="200" height="200"></canvas>
+<script type="module">
+// Driven by tools/test_runner.py --only-downloads (S-482), in Chrome started by tools/chrome_page.mjs, which makes the requests fail.
+// For each library that worker.js loads on demand (ON_DEMAND) and this runtime has, in one Python that does not have it yet:
+// 1. Each file fails to download, with each way to write the import: the learner's message is kept. (An import that worker.js
+//    does not see downloads nothing, and gives Python's "No module named" instead.) The packages come first: once they are there,
+//    only the wheel is left to fail.
+// 2. A sketch is stopped while it downloads, another is run, and then the first one's download fails: the other must go on.
+// 3. With the files there again, the sketch runs.
+import { createRunner } from "/runner/runner.js";
+
+// A library's name, and part of the address of each file it needs.
+const LIBRARIES = [
+  { name: "ml", files: ["funground_ml-"] },
+  { name: "solid", files: ["/numpy-", "manifold3d-"] },
+  { name: "physics", files: ["/cffi-", "box2d_python-"] },
+  { name: "circuits", files: ["funground_circuits-", "repath_wasm.js", "repath_wasm_bg.wasm"] },
+];
+const IMPORTS = [
+  (library) => `import ${library}`,
+  (library) => `import math, ${library}`,
+  (library) => `import funground as f, ${library} as library`,
+  (library) => `import math, \\\n    ${library}`,
+  (library) => `from ${library} import anything`,
+];
+const PLAIN = `import funground as f
+def setup():
+    f.size(100, 100)
+def draw():
+    f.background("white")
+f.run()
+`;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const report = { libraries: [] };
+try {
+  let output = [];
+  const runner = await createRunner({ canvas: document.getElementById("canvas"), baseUrl: new URL("/runner/", location.href), reuse: true,
+    output: (text) => output.push(text) });
+  const run = async (source) => {
+    output = [];
+    const { ok } = await runner.run(source);
+    return { ok, output: output.join("\n") };
+  };
+  const manifest = await (await fetch("/runner/runtime/manifest.json")).json();
+  for (const { name, files } of LIBRARIES.filter(({ name }) => manifest.files.some((file) => file.role === `funground-${name}`))) {
+    const library = `funground_${name}`, result = { name, failed: [] };
+    for (const file of files) {
+      await failRequests(file);
+      for (const line of IMPORTS.map((write) => write(library))) result.failed.push({ file, line, ...await run(line) });
+    }
+
+    const asked = async () => (await requestsSoFar()).filter((request) => request.url.includes(files.at(-1))).length;
+    const before = await asked();
+    await failRequests(files.at(-1), 500);
+    runner.run(`import ${library}`);
+    await sleep(100);
+    await runner.stop();
+    result.next = await run(PLAIN);
+    const until = performance.now() + 20000;                           // its other files may take seconds to come
+    while (await asked() === before && performance.now() < until) await sleep(50);
+    result.next.refused = await asked() > before;
+    await sleep(1500);                                                 // the refusal comes 500 ms after the request
+    Object.assign(result.next, { running: runner.running, output: output.join("\n") });
+    await runner.stop();
+
+    await failRequests("");
+    result.again = await run(`import ${library}\nprint("loaded")`);
+    report.libraries.push(result);
+  }
+} catch (error) {
+  report.fatal = String(error.stack ?? error);
+}
+await fetch("/result", { method: "POST", body: JSON.stringify(report) });
+</script>

@@ -220,7 +220,7 @@ first time it opens a bundled font: a sketch with no text fetches none, plain te
 fallbacks come only for emoji, symbols or Devanagari. There is no list of names to keep complete. It works on every host,
 including one that compresses fonts (GitHub Pages does). A font whose bytes differ from the manifest gives one clear error naming it.
 `runner.info.fonts` is `"on open"`. Design and numbers: `RESULTS.md`, section 5.
-It also builds `funground_solid-*.whl` and fetches its engine (see "Solids"), with `--circuits` also `funground_circuits-*.whl` and Repath (see "Circuits"), builds `funground_ml-*.whl` from the checkout's `ml/` folder (S-232; `--ml` names another) and writes `models.json`.
+It also builds `funground_solid-*.whl` and fetches its engine (see "Solids"); with `--physics CHECKOUT` it builds `funground_physics-*.whl` and fetches Box2D (see "2D physics"), with `--circuits CHECKOUT` `funground_circuits-*.whl` and Repath (see "Circuits"), builds `funground_ml-*.whl` from the checkout's `ml/` folder (S-232; `--ml` names another) and writes `models.json`.
 `build_runtime.py --offline` rebuilds the funground wheel and the examples without downloading, keeping the
 C-extension wheels already in `runtime/wheels/` (checked against `manifest.json`).
 
@@ -376,6 +376,41 @@ per Python: numpy (from the Pyodide distribution, about 3 MB), and from `runtime
 - **Tested** by `tools/test_runner.py --only-solid`: the requests above, every solid example of the gallery, and the saved 3MF files read back as
   closed solids (kept in `tests/out/`, to open in a slicer).
 
+## 2D physics (S-482)
+
+`from funground_physics import World` (in the sketch or a `.py` file beside it) makes `worker.js` load, once per Python: `cffi` (from the
+Pyodide distribution), and from `runtime/wheels/` the engine Box2D (`box2d_python`, 424 KB, role `box2d-python`) and `funground-physics`
+(133 KB, role `funground-physics`). No numpy: 2D does not use it. A sketch without that import asks for none of them. `ON_DEMAND` has the entry.
+3D (`funground_physics.three`) is not part of this, because it needs MuJoCo and numpy: a sketch that imports it ends with "3D physics does not run in Play yet" and is
+pointed to the 2D `World` (funground-physics says so itself, when it finds no MuJoCo in a browser).
+
+- **Where they come from.** `build_runtime.py --physics CHECKOUT` builds `funground-physics` from that funground-physics checkout. Box2D is C: funground-physics'
+  `build-engine` workflow builds it on GitHub (the label `build-engine` on a pull request; the artifact holds the wheel, its licences and
+  `SHA256SUMS`). `--box2d DIR` takes that artifact, unpacked; without it the files come from `PHYSICS_RELEASE`. Either way each file is checked
+  against the SHA-256 in `PHYSICS_ENGINE`, and the licences go to `runtime/licences/`. Without `--physics` the runtime has no physics wheels and a
+  sketch that imports it stops with "the runtime has no box2d-python file". `manifest.json` names the funground-physics commit, as it does funground's, and
+  `make_release.py` refuses a runtime built from a checkout with uncommitted changes.
+- **Measured** (19 December 2026, headless Chrome, one PC, 6 s of frames after the first; the examples unchanged, from the funground-physics checkout):
+  the slowest and fastest of eight runs at normal speed, and one run with the page slowed. The time is from `run()` to the first frame with Python already
+  started, the wheels downloaded from localhost and installed:
+
+  | Example | Load, s | Frames a second | Frames a second, Chrome CPU 4x slower |
+  |---|---|---|---|
+  | 01 Falling ball | 0.60 to 1.16 | 51 to 57 | 56.5 |
+  | 05 Bridge | 0.69 to 0.77 | 30 to 48 | 49.6 |
+  | 08 Pinball | 1.35 to 1.96 | 52 to 57 | 55.9 |
+
+  Pinball takes longer to load because it also gets `pygame-ce` and Pillow, which it does not use: its `lit.get(bumper, 0)`, a dictionary's `get`, looks like
+  funground's `get()` to `ON_DEMAND`, which reads the source and cannot tell the two apart.
+
+  The target was 30 frames a second at normal speed: met by all three in every run, by Bridge only just in its slowest. **The 4x column is not a real 4x slowdown for Python.** Chrome's CPU slowdown
+  (`Emulation.setCPUThrottlingRate`, which `chrome_page.mjs --cpu-throttle 4` sets) slows the page's main thread only; sent to a worker it answers
+  "Operation is only supported for pages, not workers", and Python runs in a worker. `physics.html` times one loop on both threads to show it: 4x slower on
+  the page (about 450 ms against 85 ms), unchanged in a worker (about 150 ms). So the column shows the drawing on a slowed page, not the physics on a slowed CPU.
+- **Tested** by `tools/test_runner.py --funground CHECKOUT --only-physics --physics CHECKOUT` (with `--cpu-throttle`, `--example` and `--seconds`), and by the whole run when it has `--physics`: a sketch
+  without the import downloads no physics file and has no numpy; each example loads the two wheels and no numpy; a click drops a ball (01) or a crate (05),
+  the key `w` drops a weight (05) and the left arrow lifts the flipper and lets it fall (08), each seen in the canvas pixels; a 3D sketch gets its message.
+
 ## Circuits (S-483)
 
 `import funground_circuits` (the Night light and the other circuits examples; in the sketch or a `.py` file beside it) makes `worker.js`
@@ -385,25 +420,27 @@ and `repath_wasm_bg.wasm` (1.2 MB, 333 KB gzipped, role `repath-wasm`). A sketch
 entry, with `engines: ["repath"]`; `loadEngines` imports the script, starts the binary and registers the module as `repath_wasm`, the name
 `funground_circuits/repath_engine.py` looks for. The bench draws with funground's own drawing and mouse names, so it needed nothing else.
 
-- **Where they come from.** `build_runtime.py --circuits <funground-circuits checkout>` builds the wheel. The engine is built on GitHub, never on
-  the PC: funground-circuits' `build-engine` workflow runs on a pull request with the `build-engine` label and keeps `web/`, the licences and
-  `SHA256SUMS` as an artifact. `--repath <the artifact's folder>` checks each file against those sums. Once the release is made, `REPATH_RELEASE`
-  and `REPATH_ENGINE` in `build_runtime.py` give its address and each file's SHA-256, as `SOLID_ENGINE` does, and `--repath` is not needed.
-  Without `--circuits` the runtime has no circuits and a sketch that imports them stops with "the runtime has no funground-circuits wheel".
-- **Measured** (19 December 2026, headless Chrome through Playwright, one PC, three runs each, a new profile each: the range): Python ready (Pyodide
-  and funground, before any sketch) 6.5 to 8.4 s; the Night light's first frame, with the three downloads from a local server, 0.51 to 0.58 s; run
-  again, 0.04 to 0.08 s; **19.5 to 20.2 frames a second**, short of the target of 30. With Chrome's CPU slowed 4 times: 19.5 to 20.0. That
-  setting reaches only the page: Chrome refuses it for a Web Worker ("only supported for pages"), so Python was not slowed (a fixed loop of Python took
-  220 to 316 ms in both). A slowed worker is not measured; if the whole frame were slowed 4 times, it would be about 5 frames a second.
-- **Where the frame goes.** In the worker, `nano.analog_read` takes 4 ms, `bench.update()` 1 ms and `bench.draw()` 6 to 7 ms (the sketch timed
-  inside Python): 12 ms, which would be 60 frames a second. A sketch that only draws 60 rectangles runs at 60; one that draws 60 lines of text runs at
-  27.7. The bench draws about as much text, so the other 38 ms of a frame are in the text, after the sketch's `draw()` returns. That is in funground's
-  web session, not in circuits or the runner; not changed here.
+- **Where they come from.** `build_runtime.py --circuits <funground-circuits checkout>` builds the wheel and records the checkout's commit in the
+  manifest ("funground-circuits"). The engine is built on GitHub, never on the PC: funground-circuits' `build-engine` workflow runs on a pull request
+  with the `build-engine` label and keeps `web/` and the licences as an artifact. Each file is checked against its SHA-256 in `REPATH_ENGINE`
+  (`build_runtime.py`) and comes from `REPATH_RELEASE`, by its bare name, as `SOLID_ENGINE` does; `--repath <the artifact, unpacked>` takes them from
+  there instead, checked against the same sums. Without `--circuits` the runtime has no circuits and a sketch that imports them stops with "the runtime
+  has no funground-circuits file".
+- **Measured** (19 December 2026, headless Chrome through Playwright, one PC, new profile each time). Python ready (Pyodide and funground, before any
+  sketch) 7.3 to 8.3 s (33.6 s once, a slow download); the Night light's first frame, with the three files from a local server, 0.58 to 0.66 s; run again,
+  0.05 to 0.07 s. **Frames a second, short of the target of 30:** 9.5 to 14.5 over three runs at normal speed (about 20 earlier the same day, on a
+  faster moment of the same PC), and 12.2 to 13.0 with the page slowed 4 times. Chrome's slowdown reaches only the page, not the Python worker (see
+  "2D physics"): a fixed loop of Python took 277 to 468 ms in both. So that column shows the drawing on a slowed page, not Python on a slowed CPU.
+- **Where the frame goes.** Measured on a slower moment of the PC (10.5 to 13.5 frames a second): the Python step took 51 to 56 ms. The sketch's `draw()`
+  was 17 to 19 ms of it, of which about 6 ms solving the circuit. Rendering after `draw()` returned was 30 to 33 ms, of which 15 to 17 ms building
+  text outlines. Then 15 to 46 ms passed waiting for the next step, cause not found. Any sketch with a lot of text is affected (60 lines of text run at
+  27.7 frames a second, 60 rectangles at 60). The fix belongs in funground, not here, and is not part of S-483.
 - **Slider.** The pointer events of a mouse drag reach `f.mouse_x`, so the light sensor's slider works; the test drags it to dark and back and
   reads the LED's glow from the canvas.
-- **Tested** by `tools/test_runner.py --only-circuits --circuits <checkout>` (the whole run adds it when `--circuits` is given): the three requests
-  of the first run and none for a sketch without circuits or for the next run; the Night light, unchanged from the checkout, runs; the slider to
-  dark lights the LED and back to light puts it out; it also measures as above (`--cpu-throttle N` for the second run, 4 by default).
+- **Tested** by `tools/test_runner.py --only-circuits --circuits <checkout>` (the whole run adds it at normal speed when `--circuits` is given; `--cpu-throttle`
+  as for physics): the manifest names the checkout's commit; the three requests of the first run and none for a sketch without circuits or for
+  the next run; the Night light, unchanged from the checkout, runs; the slider to dark lights the LED and back to light puts it out. `--only-downloads`
+  fails each of the three files in turn: the learner gets one plain sentence, and the sketch runs once the files can be had.
 
 ## Sound and the microphone (S-137)
 
@@ -468,6 +505,10 @@ one such page: it shows a Connect bar and opens the port in Chrome or Edge on a 
 - `tools/test_runner.py --funground <checkout> --only-first-start` (S-432): the very first sketch, stopped while it starts, keeps its Python. `ready`
   therefore comes after the worker has started one small sketch that nobody sees (`warm_up` in `worker.js`, about 2 s): that time used to be
   part of the learner's first run, where a page that is not isolated could not stop it within a second.
+- `tools/test_runner.py --funground <checkout> --only-downloads` (S-482): the libraries loaded on demand (`ml`, `solid`, and `physics` when the runtime has it) while
+  their files cannot be downloaded. Each way to write the import gives the learner one sentence, "This sketch needs files that could not be downloaded. Check your
+  internet connection, then run it again." (the details are in the browser's console); a sketch stopped before its download fails leaves the next one running; and the
+  sketch runs once the files can be had. This page and the physics ones are opened by `tools/chrome_page.mjs` (Node and `playwright-core`).
 - `tools/test_sound.py --funground <checkout>`: sound and the microphone (S-137) in headless Chrome with a fake microphone:
   the examples' sound commands against CPython's, audible output at the speakers, the fake microphone's level reaching
   the sketch, and the skip-before-a-gesture line. Report in `tests/out/sound_report.json`.

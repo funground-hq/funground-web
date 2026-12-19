@@ -5,14 +5,17 @@
 // Why Playwright and not a command line to chrome.exe: it starts Chrome with its own temporary profile, and ends it cleanly
 // when this script ends, which it does when its standard input is closed (the Python test closes it) or after --timeout seconds.
 //
-// The page can ask for two things through functions this script adds to it:
+// The page can ask for three things through functions this script adds to it:
 //   setHuggingFace(mode)   "files" (default): requests to huggingface.co are answered from --hf-dir, by file name (or, for a file whose
 //                          name in the repository says too little, as --hf-alias PATH=FILE names it: the request for .../PATH is
 //                          answered from FILE in --hf-dir), with the headers the real site sends (so the page's own checks run); "offline": they fail as if there
 //                          were no connection; "corrupt": the right size, wrong bytes; "live": they go to the real site
 //   requestsSoFar()        every request the page and its workers made so far, as [{url, status}], in order
-// --cpu-throttle N slows the page's CPU N times, as DevTools' setting does (S-483). Chrome allows that for the page only: asked for
-// a Web Worker, it answers "Operation is only supported for pages, not workers", so Python in Play's worker runs at full speed.
+//   failRequests(text, afterMs)   from now on a request whose address contains `text` fails as if there were no connection, `afterMs`
+//                          (default 0) after it was made; "" lets every request through again (S-482)
+// --cpu-throttle N slows the page N times, as "4x slowdown" in Chrome's developer tools does. Chrome offers it for pages only: sent to
+// a worker it answers "Operation is only supported for pages, not workers" (tried 19 December 2026), so Python, which runs in a worker,
+// is not slowed.
 // Nothing else is changed: the page runs as a visitor's would, with the CDN and our own server reached for real.
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
@@ -25,8 +28,8 @@ const argument = (name, fallback = null) => (process.argv.includes(name) ? proce
 const flags = process.argv.flatMap((value, i) => (process.argv[i - 1] === "--flag" ? [value] : []));
 const url = argument("--url");
 const hfDir = argument("--hf-dir");
-const throttle = Number(argument("--cpu-throttle", "1"));
 const timeoutSeconds = Number(argument("--timeout", "900"));
+const cpuThrottle = Number(argument("--cpu-throttle", "1"));
 const aliases = process.argv.flatMap((value, i) => (process.argv[i - 1] === "--hf-alias" ? [value.split("=")] : []));
 
 const browser = await chromium.launch({
@@ -64,9 +67,18 @@ context.on("response", (response) => {
 
 await context.grantPermissions(["camera"], { origin: new URL(url).origin });     // Chrome's fake camera, as its flag supplies
 const page = await context.newPage();
-if (throttle > 1) await (await context.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: throttle });
+if (cpuThrottle > 1) await (await context.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
 await page.exposeFunction("setHuggingFace", (value) => { mode = value; });
 await page.exposeFunction("requestsSoFar", () => requests);
+let refused = null;                                                    // what failRequests() refuses now: the address test given to route()
+await page.exposeFunction("failRequests", async (text, afterMs = 0) => {
+  if (refused) await context.unroute(refused);
+  refused = text ? (address) => address.href.includes(text) : null;
+  if (refused) await context.route(refused, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, afterMs));
+    await route.abort("internetdisconnected");
+  });
+});
 page.on("console", (message) => { if (message.type() === "error") console.error(`page: ${message.text()}`.slice(0, 300)); });
 await page.goto(url);
 

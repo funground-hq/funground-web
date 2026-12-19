@@ -46,7 +46,14 @@ try {
     await sleep(ms);
     return Math.round((frames - before) / (performance.now() - t) * 10000) / 10;
   };
-  const afterFrames = async (n) => { const target = frames + n; while (frames < target) await sleep(5); };
+  // Waits for n more frames; a sketch that has stopped (its error is in the output) fails the page at once instead of waiting for ever.
+  const afterFrames = async (n) => {
+    const target = frames + n;
+    while (frames < target) {
+      if (!runner.running) throw new Error(`the sketch stopped before frame ${target}: ${out.join("").slice(-600)}`);
+      await sleep(5);
+    }
+  };
   // A pointer event at a sketch pixel.
   const pointer = (kind, p, buttons) => {
     const box = canvas.getBoundingClientRect();
