@@ -117,13 +117,20 @@ const ONNXRUNTIME = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/";
 //   models:   `from funground import ml` imports funground-ml, a pure-Python wheel from our runtime folder (`wheels`, by manifest
 //             role). Under the runner it needs no numpy, Pillow or onnxruntime: the models run in the models worker. A sketch
 //             is recognised by its import (`matches`, regular expressions), because a call such as pose( is too common a word.
+//   solids:   `from funground import solid` imports funground-solid, which needs manifold3d (both wheels from our runtime folder)
+//             and numpy (S-451). Its relief() and lithophane() read a picture inside the library, so they need the pictures group's
+//             packages though the sketch calls no picture function.
+const importsLibrary = (name) => [
+  new RegExp(String.raw`\bfrom\s+funground\s+import\s+(?:\([^)]*\b${name}\b|[^\n#]*\b${name}\b)`),   // from funground import camera, ml    (also in brackets)
+  new RegExp(String.raw`\bfrom\s+funground\.${name}\s+import\b`), new RegExp(String.raw`\bimport\s+funground\.${name}\b`),
+  new RegExp(String.raw`\b(?:from|import)\s+funground_${name}\b`),
+];
 const ON_DEMAND = [
   { packages: ["pygame-ce", "pillow"], calls: ["load_image", "load_clip", "get", "load_pixels", "update_pixels", "filter", "apply_filter", "resize", "mask", "remove_color", "remove_background", "outline", "tint", "spectrogram"] },
   { packages: ["pillow"], calls: ["save_gif"], contains: [".gif"] },
-  { wheels: ["funground-ml"], matches: [
-    /\bfrom\s+funground\s+import\s+(?:\([^)]*\bml\b|[^\n#]*\bml\b)/,       // from funground import camera, ml    (also in brackets)
-    /\bfrom\s+funground\.ml\s+import\b/, /\bimport\s+funground\.ml\b/, /\b(?:from|import)\s+funground_ml\b/,
-  ] },
+  { wheels: ["funground-ml"], matches: importsLibrary("ml") },
+  { packages: ["numpy"], wheels: ["manifold3d", "funground-solid"], matches: importsLibrary("solid") },
+  { packages: ["pygame-ce", "pillow"], calls: ["relief", "lithophane"] },
 ];
 
 // What the sources (the sketch, and the .py files beside it) need: Pyodide packages and wheels of our own, each once.
@@ -1028,7 +1035,8 @@ function pythonAlive() {
 // ---- files the sketch wrote (S-212)
 
 const MIME_TYPES = { png: "image/png", pdf: "application/pdf", svg: "image/svg+xml", gif: "image/gif", mp4: "video/mp4",
-  jpg: "image/jpeg", jpeg: "image/jpeg", txt: "text/plain", json: "application/json", csv: "text/csv", py: "text/x-python" };
+  jpg: "image/jpeg", jpeg: "image/jpeg", txt: "text/plain", json: "application/json", csv: "text/csv", py: "text/x-python",
+  "3mf": "model/3mf", stl: "model/stl", glb: "model/gltf-binary" };
 
 // Compare the run folder's listing (name, size, modified time) with the last one: a file that is new or changed is sent to the
 // page. `record` only notes what is there. funground has no hook for a save, and none is needed: a listing costs

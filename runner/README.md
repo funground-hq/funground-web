@@ -220,7 +220,7 @@ first time it opens a bundled font: a sketch with no text fetches none, plain te
 fallbacks come only for emoji, symbols or Devanagari. There is no list of names to keep complete. It works on every host,
 including one that compresses fonts (GitHub Pages does). A font whose bytes differ from the manifest gives one clear error naming it.
 `runner.info.fonts` is `"on open"`. Design and numbers: `RESULTS.md`, section 5.
-It also builds `funground_ml-*.whl` from the checkout's `ml/` folder (S-232; `--ml` names another) and writes `models.json`.
+It also builds `funground_solid-*.whl` and fetches its engine (see "Solids"), builds `funground_ml-*.whl` from the checkout's `ml/` folder (S-232; `--ml` names another) and writes `models.json`.
 `build_runtime.py --offline` rebuilds the funground wheel and the examples without downloading, keeping the
 C-extension wheels already in `runtime/wheels/` (checked against `manifest.json`).
 
@@ -358,6 +358,23 @@ and has no `async`. Design: `docs/design/Web_Runner_Note.md` (Models) and `ML_Pa
   loaded in Python. `ON_DEMAND` has the entry (`wheels` and `matches`); `tools/check_on_demand.py` still checks the pygame list.
 - **Tested** by `tools/test_models.py` (see "Demo, tests"). Chrome's WebAssembly runs on one thread here: Play is not cross-origin isolated, so `onnxruntime-web` uses
   one thread.
+
+## Solids (S-451)
+
+`from funground import solid` (in the sketch or a `.py` file beside it) makes `worker.js` load three things before the sketch starts, once
+per Python: numpy (from the Pyodide distribution, about 3 MB), and from `runtime/wheels/` the engine `manifold3d` (407 KB, role
+`manifold3d`) and `funground-solid` (80 KB, role `funground-solid`). A sketch without that import asks for none of them. `ON_DEMAND` has the entry.
+`relief()` and `lithophane()` read a picture inside the library, so a sketch that calls one also gets `pygame-ce` and `pillow`.
+
+- **Where they come from.** `build_runtime.py` builds `funground-solid` from the checkout's `solid/` folder, and downloads the engine and its
+  licences (`runtime/licences/`, role `licence`) from the `funground-manifold-wasm` release, each checked against the SHA-256 in `SOLID_ENGINE`.
+- **Saving.** `tag.save("tag.3mf")` reaches the page through `onFile`, as every saved file does, with the type `model/3mf` (`model/stl`,
+  `model/gltf-binary` for `.stl`, `.glb`).
+- **Measured** (19 December 2026, headless Chrome, one PC, three runs): the name tag starts in 2.9 to 6.2 s the first time, downloads included, and
+  in 0.07 to 0.16 s the next time. Turning it with `solid.draw()` runs at 3 to 6 frames a second.
+- **Python is 32-bit here.** numpy refuses a 64-bit array as an index, which the desktop accepts: library code uses `np.intp`.
+- **Tested** by `tools/test_runner.py --only-solid`: the requests above, every solid example of the gallery, and the saved 3MF files read back as
+  closed solids (kept in `tests/out/`, to open in a slicer).
 
 ## Sound and the microphone (S-137)
 
