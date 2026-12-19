@@ -391,13 +391,13 @@ pointed to the 2D `World` (funground-physics says so itself, when it finds no Mu
   sketch that imports it stops with "the runtime has no box2d-python file". `manifest.json` names the funground-physics commit, as it does funground's, and
   `make_release.py` refuses a runtime built from a checkout with uncommitted changes.
 - **Measured** (19 December 2026, headless Chrome, one PC, 6 s of frames after the first; the examples unchanged, from the funground-physics checkout):
-  the slowest and fastest of seven runs at normal speed, and one run with the page slowed. The time is from `run()` to the first frame with Python already
+  the slowest and fastest of eight runs at normal speed, and one run with the page slowed. The time is from `run()` to the first frame with Python already
   started, the wheels downloaded from localhost and installed:
 
   | Example | Load, s | Frames a second | Frames a second, Chrome CPU 4x slower |
   |---|---|---|---|
   | 01 Falling ball | 0.60 to 1.16 | 51 to 57 | 56.5 |
-  | 05 Bridge | 0.71 to 0.77 | 31 to 48 | 49.6 |
+  | 05 Bridge | 0.69 to 0.77 | 30 to 48 | 49.6 |
   | 08 Pinball | 1.35 to 1.96 | 52 to 57 | 55.9 |
 
   Pinball takes longer to load because it also gets `pygame-ce` and Pillow, which it does not use: its `lit.get(bumper, 0)`, a dictionary's `get`, looks like
