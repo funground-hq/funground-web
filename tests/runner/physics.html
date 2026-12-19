@@ -5,7 +5,7 @@
 <canvas id="canvas" width="200" height="200"></canvas>
 <script type="module">
 // Driven by tools/test_runner.py --only-physics (S-482, 2D physics in Play). One Python per page, as in Play.
-//   ?mode=plain          a sketch without physics: nothing of physics is downloaded, and numpy is not there
+//   ?mode=plain          a sketch without physics: nothing of physics is downloaded, and numpy is not there; then a 3D sketch, for its message
 //   ?mode=example&name=  a funground-physics example, unchanged (from the checkout): the downloads of its start, the time to its
 //                        first frame, frames a second over a few seconds, then (input=1) a click and keys, seen in the pixels
 //   &worker=1            first, how long a fixed piece of work takes in a worker (shows whether the CPU slowdown reaches workers)
@@ -24,8 +24,7 @@ const workerWork = () => new Promise((resolve) => {
   worker.onmessage = (e) => { worker.terminate(); resolve(Math.round(e.data)); };
 });
 const mainWork = () => { const t = performance.now(); let x = 0; for (let i = 0; i < 4e7; i++) x += i % 7; return Math.round(performance.now() - t); };
-// Every request the page and its workers made, when the driver can tell (chrome_page.mjs); else the server's list.
-const urls = async () => window.requestsSoFar ? (await window.requestsSoFar()).map((r) => r.url) : (await (await fetch("/requests.json")).json());
+const urls = async () => (await window.requestsSoFar()).map((r) => r.url);       // every request the page and its workers made (chrome_page.mjs)
 
 try {
   if (query.get("worker") === "1") { await sleep(500); report.calibration = { workerMs: await workerWork(), mainMs: mainWork() }; }
@@ -35,7 +34,6 @@ try {
     output: (text) => output.push(text), onFrame: (n) => { frames = n; } });
   report.createMs = Math.round(performance.now() - t0);
   const before = (await urls()).length;
-  const tripped = [];
   const run = async (source, filename) => {
     frames = 0;
     const started = performance.now();
@@ -54,6 +52,9 @@ f.background("white")
 f.show()
 `, "plain.py");
     Object.assign(report, result, { output: output.join(""), requests: (await urls()).slice(before) });
+    output = [];
+    const three = await run("from funground_physics.three import World\nworld = World()\n", "three.py");
+    report.three = { ...three, output: output.join("") };
   } else {
     const name = query.get("name");
     const source = await (await fetch(`/physics/examples/${name}.py`)).text();
