@@ -381,29 +381,35 @@ per Python: numpy (from the Pyodide distribution, about 3 MB), and from `runtime
 `from funground_physics import World` (in the sketch or a `.py` file beside it) makes `worker.js` load, once per Python: `cffi` (from the
 Pyodide distribution), and from `runtime/wheels/` the engine Box2D (`box2d_python`, 424 KB, role `box2d-python`) and `funground-physics`
 (133 KB, role `funground-physics`). No numpy: 2D does not use it. A sketch without that import asks for none of them. `ON_DEMAND` has the entry.
-3D (`funground_physics.three`) is not part of this: it needs MuJoCo and numpy.
+3D (`funground_physics.three`) is not part of this, because it needs MuJoCo and numpy: a sketch that imports it ends with "3D physics does not run in Play yet" and is
+pointed to the 2D `World` (funground-physics says so itself, when it finds no MuJoCo in a browser).
 
 - **Where they come from.** `build_runtime.py --physics CHECKOUT` builds `funground-physics` from that funground-physics checkout. Box2D is C: funground-physics'
   `build-engine` workflow builds it on GitHub (the label `build-engine` on a pull request; the artifact holds the wheel, its licences and
-  `SHA256SUMS`). `--engine DIR` takes that artifact, unpacked; without it the files come from `PHYSICS_RELEASE`. Either way each file is checked
+  `SHA256SUMS`). `--box2d DIR` takes that artifact, unpacked; without it the files come from `PHYSICS_RELEASE`. Either way each file is checked
   against the SHA-256 in `PHYSICS_ENGINE`, and the licences go to `runtime/licences/`. Without `--physics` the runtime has no physics wheels and a
-  sketch that imports it stops with "the runtime has no box2d-python wheel".
-- **Measured** (19 December 2026, headless Chrome, one PC, one run each, 6 s of frames after the first; the examples unchanged, from the
-  funground-physics checkout). The time is from `run()` to the first frame with Python already started, the wheels downloaded from localhost and installed:
+  sketch that imports it stops with "the runtime has no box2d-python file". `manifest.json` names the funground-physics commit, as it does funground's, and
+  `make_release.py` refuses a runtime built from a checkout with uncommitted changes.
+- **Measured** (19 December 2026, headless Chrome, one PC, 6 s of frames after the first; the examples unchanged, from the funground-physics checkout):
+  the slowest and fastest of seven runs at normal speed, and one run with the page slowed. The time is from `run()` to the first frame with Python already
+  started, the wheels downloaded from localhost and installed:
 
   | Example | Load, s | Frames a second | Frames a second, Chrome CPU 4x slower |
   |---|---|---|---|
-  | 01 Falling ball | 1.09 | 56.5 | 56.5 |
-  | 05 Bridge | 0.72 | 47.6 | 49.6 |
-  | 08 Pinball | 1.96 | 56.3 | 55.9 |
+  | 01 Falling ball | 0.60 to 1.16 | 51 to 57 | 56.5 |
+  | 05 Bridge | 0.71 to 0.77 | 31 to 48 | 49.6 |
+  | 08 Pinball | 1.35 to 1.96 | 52 to 57 | 55.9 |
 
-  The target was 30 frames a second at normal speed: met by all three. **The 4x column is not a real 4x slowdown for Python.** Chrome's CPU slowdown
+  Pinball takes longer to load because it also gets `pygame-ce` and Pillow, which it does not use: its `lit.get(bumper, 0)`, a dictionary's `get`, looks like
+  funground's `get()` to `ON_DEMAND`, which reads the source and cannot tell the two apart.
+
+  The target was 30 frames a second at normal speed: met by all three in every run, by Bridge only just in its slowest. **The 4x column is not a real 4x slowdown for Python.** Chrome's CPU slowdown
   (`Emulation.setCPUThrottlingRate`, which `chrome_page.mjs --cpu-throttle 4` sets) slows the page's main thread only; sent to a worker it answers
   "Operation is only supported for pages, not workers", and Python runs in a worker. `physics.html` times one loop on both threads to show it: 4x slower on
   the page (about 450 ms against 85 ms), unchanged in a worker (about 150 ms). So the column shows the drawing on a slowed page, not the physics on a slowed CPU.
-- **Tested** by `tools/test_runner.py --only-physics --physics CHECKOUT` (the examples above, the plain sketch, and `--throttle`, `--example`, `--seconds`): a sketch
+- **Tested** by `tools/test_runner.py --funground CHECKOUT --only-physics --physics CHECKOUT` (with `--cpu-throttle`, `--example` and `--seconds`), and by the whole run when it has `--physics`: a sketch
   without the import downloads no physics file and has no numpy; each example loads the two wheels and no numpy; a click drops a ball (01) or a crate (05),
-  the key `w` drops a weight (05) and the left arrow lifts the flipper and lets it fall (08), each seen in the canvas pixels.
+  the key `w` drops a weight (05) and the left arrow lifts the flipper and lets it fall (08), each seen in the canvas pixels; a 3D sketch gets its message.
 
 ## Sound and the microphone (S-137)
 
@@ -468,6 +474,10 @@ one such page: it shows a Connect bar and opens the port in Chrome or Edge on a 
 - `tools/test_runner.py --funground <checkout> --only-first-start` (S-432): the very first sketch, stopped while it starts, keeps its Python. `ready`
   therefore comes after the worker has started one small sketch that nobody sees (`warm_up` in `worker.js`, about 2 s): that time used to be
   part of the learner's first run, where a page that is not isolated could not stop it within a second.
+- `tools/test_runner.py --funground <checkout> --only-downloads` (S-482): the libraries loaded on demand (`ml`, `solid`, and `physics` when the runtime has it) while
+  their files cannot be downloaded. Each way to write the import gives the learner one sentence, "This sketch needs files that could not be downloaded. Check your
+  internet connection, then run it again." (the details are in the browser's console); a sketch stopped before its download fails leaves the next one running; and the
+  sketch runs once the files can be had. This page and the physics ones are opened by `tools/chrome_page.mjs` (Node and `playwright-core`).
 - `tools/test_sound.py --funground <checkout>`: sound and the microphone (S-137) in headless Chrome with a fake microphone:
   the examples' sound commands against CPython's, audible output at the speakers, the fake microphone's level reaching
   the sketch, and the skip-before-a-gesture line. Report in `tests/out/sound_report.json`.
