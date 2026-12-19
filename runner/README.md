@@ -370,8 +370,8 @@ per Python: numpy (from the Pyodide distribution, about 3 MB), and from `runtime
   licences (`runtime/licences/`, role `licence`) from the `funground-manifold-wasm` release, each checked against the SHA-256 in `SOLID_ENGINE`.
 - **Saving.** `tag.save("tag.3mf")` reaches the page through `onFile`, as every saved file does, with the type `model/3mf` (`model/stl`,
   `model/gltf-binary` for `.stl`, `.glb`).
-- **Measured** (19 December 2026, headless Chrome, one PC, one run): the name tag starts in 2.9 s the first time, downloads included, and in
-  0.1 s the next time. Turning it with `solid.draw()` runs at about 5 frames a second.
+- **Measured** (19 December 2026, headless Chrome, one PC, three runs): the name tag starts in 2.9 to 6.2 s the first time, downloads included, and
+  in 0.07 to 0.16 s the next time. Turning it with `solid.draw()` runs at 3 to 6 frames a second.
 - **Python is 32-bit here.** numpy refuses a 64-bit array as an index, which the desktop accepts: library code uses `np.intp`.
 - **Tested** by `tools/test_runner.py --only-solid`: the requests above, every solid example of the gallery, and the saved 3MF files read back as
   closed solids (kept in `tests/out/`, to open in a slicer).
