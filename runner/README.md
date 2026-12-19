@@ -220,7 +220,7 @@ first time it opens a bundled font: a sketch with no text fetches none, plain te
 fallbacks come only for emoji, symbols or Devanagari. There is no list of names to keep complete. It works on every host,
 including one that compresses fonts (GitHub Pages does). A font whose bytes differ from the manifest gives one clear error naming it.
 `runner.info.fonts` is `"on open"`. Design and numbers: `RESULTS.md`, section 5.
-It also builds `funground_solid-*.whl` and fetches its engine (see "Solids"), builds `funground_ml-*.whl` from the checkout's `ml/` folder (S-232; `--ml` names another) and writes `models.json`.
+It also builds `funground_solid-*.whl` and fetches its engine (see "Solids"), with `--circuits` also `funground_circuits-*.whl` and Repath (see "Circuits"), builds `funground_ml-*.whl` from the checkout's `ml/` folder (S-232; `--ml` names another) and writes `models.json`.
 `build_runtime.py --offline` rebuilds the funground wheel and the examples without downloading, keeping the
 C-extension wheels already in `runtime/wheels/` (checked against `manifest.json`).
 
@@ -375,6 +375,35 @@ per Python: numpy (from the Pyodide distribution, about 3 MB), and from `runtime
 - **Python is 32-bit here.** numpy refuses a 64-bit array as an index, which the desktop accepts: library code uses `np.intp`.
 - **Tested** by `tools/test_runner.py --only-solid`: the requests above, every solid example of the gallery, and the saved 3MF files read back as
   closed solids (kept in `tests/out/`, to open in a slicer).
+
+## Circuits (S-483)
+
+`import funground_circuits` (the Night light and the other circuits examples; in the sketch or a `.py` file beside it) makes `worker.js`
+load three things before the sketch starts, once per Python: from `runtime/wheels/` the pure-Python `funground-circuits` (232 KB, role
+`funground-circuits`), and from `runtime/repath/` Repath's WebAssembly, which solves the circuits: `repath_wasm.js` (34 KB, role `repath-js`)
+and `repath_wasm_bg.wasm` (1.2 MB, 333 KB gzipped, role `repath-wasm`). A sketch without that import asks for none of them. `ON_DEMAND` has the
+entry, with `engines: ["repath"]`; `loadEngines` imports the script, starts the binary and registers the module as `repath_wasm`, the name
+`funground_circuits/repath_engine.py` looks for. The bench draws with funground's own drawing and mouse names, so it needed nothing else.
+
+- **Where they come from.** `build_runtime.py --circuits <funground-circuits checkout>` builds the wheel. The engine is built on GitHub, never on
+  the PC: funground-circuits' `build-engine` workflow runs on a pull request with the `build-engine` label and keeps `web/`, the licences and
+  `SHA256SUMS` as an artifact. `--repath <the artifact's folder>` checks each file against those sums. Once the release is made, `REPATH_RELEASE`
+  and `REPATH_ENGINE` in `build_runtime.py` give its address and each file's SHA-256, as `SOLID_ENGINE` does, and `--repath` is not needed.
+  Without `--circuits` the runtime has no circuits and a sketch that imports them stops with "the runtime has no funground-circuits wheel".
+- **Measured** (19 December 2026, headless Chrome through Playwright, one PC, three runs each, a new profile each: the range): Python ready (Pyodide
+  and funground, before any sketch) 6.5 to 8.4 s; the Night light's first frame, with the three downloads from a local server, 0.51 to 0.58 s; run
+  again, 0.04 to 0.08 s; **19.5 to 20.2 frames a second**, short of the target of 30. With Chrome's CPU slowed 4 times: 19.5 to 20.0. That
+  setting reaches only the page: Chrome refuses it for a Web Worker ("only supported for pages"), so Python was not slowed (a fixed loop of Python took
+  220 to 316 ms in both). A slowed worker is not measured; if the whole frame were slowed 4 times, it would be about 5 frames a second.
+- **Where the frame goes.** In the worker, `nano.analog_read` takes 4 ms, `bench.update()` 1 ms and `bench.draw()` 6 to 7 ms (the sketch timed
+  inside Python): 12 ms, which would be 60 frames a second. A sketch that only draws 60 rectangles runs at 60; one that draws 60 lines of text runs at
+  27.7. The bench draws about as much text, so the other 38 ms of a frame are in the text, after the sketch's `draw()` returns. That is in funground's
+  web session, not in circuits or the runner; not changed here.
+- **Slider.** The pointer events of a mouse drag reach `f.mouse_x`, so the light sensor's slider works; the test drags it to dark and back and
+  reads the LED's glow from the canvas.
+- **Tested** by `tools/test_runner.py --only-circuits --circuits <checkout>` (the whole run adds it when `--circuits` is given): the three requests
+  of the first run and none for a sketch without circuits or for the next run; the Night light, unchanged from the checkout, runs; the slider to
+  dark lights the LED and back to light puts it out; it also measures as above (`--cpu-throttle N` for the second run, 4 by default).
 
 ## Sound and the microphone (S-137)
 
