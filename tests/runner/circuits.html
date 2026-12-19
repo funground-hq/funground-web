@@ -1,0 +1,123 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>funground runner: circuits</title>
+<body>
+<canvas id="canvas" width="200" height="200"></canvas>
+<script type="module">
+// Driven by tools/test_runner.py --only-circuits (S-483, circuits in Play). One Python throughout, as in Play.
+// 1. A sketch without circuits: nothing of circuits or Repath is asked for.
+// 2. The Night light of funground-circuits, unchanged: its first run with its downloads, the frames a second, then the
+//    light slider dragged to dark and back with pointer events, the LED card read from the pixels (the LED switches).
+// 3. The same sketch again: nothing more is downloaded.
+// The page also times how long Python takes to be ready, and a fixed loop of Python: with Chrome's CPU slowed
+// (tools/chrome_page.mjs --cpu-throttle) the loop shows whether the Python worker was slowed too (Chrome slows only the page).
+import { createRunner } from "/runner/runner.js";
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const post = (path, body) => fetch(path, { method: "POST", body });
+const requests = async () => (await (await fetch("/requests.json")).json()).filter((line) => /circuits|repath/.test(line));
+const report = {};
+const canvas = document.getElementById("canvas");
+
+// The Night light's cards (funground-circuits bench.py, a 960 x 600 sketch): the light sensor's card and its slider track, and
+// the LED's card, in sketch pixels.
+const SENSOR = { x: 16, y: 56, w: 196, h: 124 }, LED = { x: 16, y: 192, w: 196, h: 124 };
+const track = (t) => ({ x: SENSOR.x + 10 + t * (SENSOR.w - 20), y: SENSOR.y + SENSOR.h - 10 });
+
+try {
+  let out = [], frames = 0;
+  const opened = performance.now();
+  const runner = await createRunner({
+    canvas, baseUrl: new URL("/runner/", location.href), reuse: true,
+    output: (text) => out.push(text),
+    onFrame: () => { frames++; },
+  });
+  report.pythonReadyMs = Math.round(performance.now() - opened);      // Pyodide and funground loaded, nothing run yet
+  const run = async (source, options) => {
+    out = []; frames = 0;
+    const started = performance.now();
+    const result = await runner.run(source, options);
+    const until = performance.now() + 60000;
+    while (result.ok && frames === 0 && performance.now() < until) await sleep(5);
+    return { ok: result.ok, firstFrameMs: Math.round(performance.now() - started), frames, output: result.ok ? undefined : out.join("").slice(-600) };
+  };
+  const fps = async (ms) => {
+    const before = frames, t = performance.now();
+    await sleep(ms);
+    return Math.round((frames - before) / (performance.now() - t) * 10000) / 10;
+  };
+  const afterFrames = async (n) => { const target = frames + n; while (frames < target) await sleep(5); };
+  // A pointer event at a sketch pixel.
+  const pointer = (kind, p, buttons) => {
+    const box = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new PointerEvent(kind, { clientX: box.left + p.x * box.width / canvas.width, clientY: box.top + p.y * box.height / canvas.height, button: 0, buttons, bubbles: true }));
+  };
+  // How much of the LED card is lit yellow: the pixels of the LED's glow, not of its dull body or the card's paper.
+  const lit = () => {
+    const { data } = canvas.getContext("2d").getImageData(LED.x, LED.y, LED.w, LED.h);
+    let n = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i] > 200 && data[i + 1] > 160 && data[i + 2] < 110) n++;
+    return n;
+  };
+
+  await post("/mark", "");
+  report.plain = await run(`import funground as f
+f.size(100, 100)
+f.background("white")
+f.show()
+`, { filename: "plain.py" });
+  report.plain.requests = await requests();
+  report.plain.python = await timed();
+  await runner.stop();
+
+  async function timed() {      // a fixed loop of Python, in the worker: how long it takes there
+    const r = await run(`import time
+import funground as f
+t = time.perf_counter()
+n = 0
+for i in range(2_000_000):
+    n += i
+print(round((time.perf_counter() - t) * 1000))
+f.size(100, 100)
+f.show()
+`, { filename: "loop.py" });
+    const ms = Number(out.join("").trim());
+    await runner.stop();
+    return ms;
+  }
+
+  const source = await (await fetch("/circuits-examples/04_night_light.py")).text();
+  await post("/mark", "");
+  report.first = await run(source, { filename: "04_night_light.py" });
+  report.first.requests = await requests();
+  report.first.output = out.join("").slice(-400);
+  if (report.first.ok) {
+    report.first.fps = await fps(4000);
+    const start = lit();
+    pointer("pointermove", track(0.62), 0);                       // 300 lux: the track's handle is there
+    pointer("pointerdown", track(0.62), 1);
+    pointer("pointermove", track(0.25), 1);                       // about 10 lux: dark
+    await afterFrames(10);
+    const dark = lit();
+    report.snapshot = canvas.toDataURL("image/png");               // the dark frame, for a person to look at
+    pointer("pointerup", track(0.25), 0);
+    await afterFrames(5);
+    pointer("pointermove", track(0.62), 0);
+    pointer("pointerdown", track(0.62), 1);
+    pointer("pointermove", track(0.9), 1);                        // bright again
+    await afterFrames(10);
+    const bright = lit();
+    pointer("pointerup", track(0.9), 0);
+    report.led = { start, dark, bright };
+  }
+  await runner.stop();
+  await post("/mark", "");
+  report.again = await run(source, { filename: "04_night_light.py" });
+  report.again.requests = await requests();
+  await runner.stop();
+  report.python = await timed();
+} catch (error) {
+  report.fatal = String(error.stack ?? error);
+}
+await post("/result", JSON.stringify(report));
+</script>

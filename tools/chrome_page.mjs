@@ -11,6 +11,8 @@
 //                          answered from FILE in --hf-dir), with the headers the real site sends (so the page's own checks run); "offline": they fail as if there
 //                          were no connection; "corrupt": the right size, wrong bytes; "live": they go to the real site
 //   requestsSoFar()        every request the page and its workers made so far, as [{url, status}], in order
+// --cpu-throttle N slows the page's CPU N times, as DevTools' setting does (S-483). Chrome allows that for the page only: asked for
+// a Web Worker, it answers "Operation is only supported for pages, not workers", so Python in Play's worker runs at full speed.
 // Nothing else is changed: the page runs as a visitor's would, with the CDN and our own server reached for real.
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
@@ -23,6 +25,7 @@ const argument = (name, fallback = null) => (process.argv.includes(name) ? proce
 const flags = process.argv.flatMap((value, i) => (process.argv[i - 1] === "--flag" ? [value] : []));
 const url = argument("--url");
 const hfDir = argument("--hf-dir");
+const throttle = Number(argument("--cpu-throttle", "1"));
 const timeoutSeconds = Number(argument("--timeout", "900"));
 const aliases = process.argv.flatMap((value, i) => (process.argv[i - 1] === "--hf-alias" ? [value.split("=")] : []));
 
@@ -61,6 +64,7 @@ context.on("response", (response) => {
 
 await context.grantPermissions(["camera"], { origin: new URL(url).origin });     // Chrome's fake camera, as its flag supplies
 const page = await context.newPage();
+if (throttle > 1) await (await context.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: throttle });
 await page.exposeFunction("setHuggingFace", (value) => { mode = value; });
 await page.exposeFunction("requestsSoFar", () => requests);
 page.on("console", (message) => { if (message.type() === "error") console.error(`page: ${message.text()}`.slice(0, 300)); });

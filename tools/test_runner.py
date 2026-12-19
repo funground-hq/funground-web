@@ -3,6 +3,7 @@ r"""Test the browser runner in headless Chrome (story S-153).
     C:\Projects\playground\.venv\Scripts\python.exe tools/test_runner.py --funground C:\Projects\playground-0.2 [--profile DIR] [--dpr 2]
     ... --only-stop   (only the stop pages of S-241: a busy sketch with and without the isolation headers, about 2 minutes)
     ... --only-solid   (only S-451's page: the solid library and its gallery examples)
+    ... --only-circuits --circuits <funground-circuits checkout> [--cpu-throttle 4]   (only S-483's page: the Night light in Play, measured)
     ... --only-first-start   (only S-432's page: the very first sketch stopped while it starts, about 30 s)
 
 Needs runner/runtime/ (tools/build_runtime.py). A localhost server (this script) serves the repository, counts the
@@ -132,6 +133,9 @@ ISOLATION_HEADERS = {"Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-
                      "Cross-Origin-Resource-Policy": "cross-origin"}
 
 
+EXTRA_ROOTS: dict[str, Path] = {}                              # a URL folder -> a folder served under it (S-483: --circuits' examples)
+
+
 def serve(cases: list[dict], snaps: Path, box: dict, done: threading.Event, sent: dict, requests: list[str], extra_headers: dict | None = None):
     """`requests` gets one entry per request, "GET /path"; the page asks for the ones since a mark. `extra_headers` go on every GET."""
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -147,8 +151,9 @@ def serve(cases: list[dict], snaps: Path, box: dict, done: threading.Event, sent
                 self.reply(json.dumps(requests[since + 1:]).encode(), ".json")
                 return
             requests.append(f"GET {path}")
-            target = Path(os.path.normpath(REPO / path.lstrip("/")))      # not resolve(): runner/runtime may be a link to a built runtime elsewhere
-            if REPO not in target.parents or not target.is_file():
+            root, name = next(((folder, path[len(prefix):]) for prefix, folder in EXTRA_ROOTS.items() if path.startswith(prefix)), (REPO, path.lstrip("/")))
+            target = Path(os.path.normpath(root / name))      # not resolve(): runner/runtime may be a link to a built runtime elsewhere
+            if root not in target.parents or not target.is_file():
                 self.send_error(404)
                 return
             data = target.read_bytes()
@@ -560,6 +565,49 @@ def check_first_start(page: dict | None) -> dict[str, bool]:
     }
 
 
+CIRCUITS_FPS_TARGET = 30                                       # frames a second the Night light should reach at normal speed (S-483)
+NODE = os.environ.get("NODE", r"C:\sw\nodejs\node.exe")
+
+
+def run_circuits(args, rate: int, page: str = "circuits.html") -> dict | None:
+    """S-483: circuits.html in Chrome started by tools/chrome_page.mjs (which can slow the CPU `rate` times, the page's workers too).
+    The server also gives the page the checkout's examples at /circuits-examples/. None on timeout."""
+    box: dict = {}
+    done = threading.Event()
+    EXTRA_ROOTS["/circuits-examples/"] = args.circuits.resolve() / "examples"
+    server = serve([], REPO / "tests" / "out", box, done, {}, [])
+    command = [NODE, str(REPO / "tools" / "chrome_page.mjs"), "--url", f"http://127.0.0.1:{server.server_port}/tests/runner/{page}",
+               "--timeout", str(args.timeout), "--cpu-throttle", str(rate)]
+    node = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        finished = done.wait(args.timeout)
+    finally:
+        node.stdin.close()
+        try:
+            node.wait(30)
+        except subprocess.TimeoutExpired:
+            node.kill()
+        server.shutdown()
+    return box.get("report") if finished else None
+
+
+def check_circuits(page: dict | None, rate: int) -> dict[str, bool]:
+    """S-483: circuits load only for a sketch that imports them, once; the Night light runs unchanged and its slider switches the LED.
+    The frame rate is measured and reported by the caller, never a check (the target is stated and a miss is reported)."""
+    if page is None or page.get("fatal"):
+        return {f"circuits x{rate}: the page finished": False}
+    led = page.get("led", {})
+    checks = {
+        "a sketch without circuits asks for nothing of circuits or Repath": page["plain"]["ok"] and page["plain"]["requests"] == [],
+        "the Night light runs": page["first"]["ok"] and page["first"]["frames"] > 0,
+        "the first run loads the circuits wheel, Repath's script and its binary": page["first"]["ok"] and len(page["first"]["requests"]) == 3,
+        "the next run loads nothing": page["again"]["ok"] and page["again"]["requests"] == [],
+        "the slider to dark lights the LED": led.get("dark", 0) > led.get("start", 0) + 50,
+        "the slider back to light puts it out": led.get("bright", 1 << 30) < led.get("dark", 0) / 4,
+    }
+    return {f"circuits x{rate}: {name}": ok for name, ok in checks.items()}
+
+
 def mesh_is_closed(data: bytes) -> bool:
     """Whether every mesh in a 3MF file is a closed solid facing outward, as a slicer needs: each edge of each triangle is
     met by exactly one other triangle, which runs along it the other way, and the volume is positive."""
@@ -642,6 +690,9 @@ def main() -> int:
                         help="only stop_often.html (funground #27): an ordinary sketch stopped at random moments, isolated")
     parser.add_argument("--only-first-start", action="store_true",
                         help="only first_start.html (S-432): the very first sketch stopped while it starts, not isolated")
+    parser.add_argument("--only-circuits", action="store_true", help="only circuits.html (S-483): the Night light in Play, at normal speed and at --cpu-throttle")
+    parser.add_argument("--circuits", type=Path, help="a funground-circuits checkout, whose examples the circuits page runs")
+    parser.add_argument("--cpu-throttle", type=int, default=4, help="slow the CPU this many times for the second circuits run (default 4)")
     parser.add_argument("--only-solid", action="store_true", help="only solid.html (S-451): the solid library and its gallery examples")
     parser.add_argument("--only-interrupt-tojs", action="store_true",
                         help="only interrupt_tojs.html (funground #27): what Pyodide raises when the stop signal lands in toJs()")
@@ -671,6 +722,18 @@ def main() -> int:
         page = run_batch([], False, args, out, {}, log_path, "first_start.html")
         checks = check_first_start(page)
         print(json.dumps({"page": page, "checks": checks}, indent=1))
+        return 0 if all(checks.values()) else 1
+    if args.only_circuits:
+        pages = {rate: run_circuits(args, rate) for rate in (1, args.cpu_throttle)}
+        checks = {}
+        for rate, page in pages.items():
+            checks.update(check_circuits(page, rate))
+        out.mkdir(parents=True, exist_ok=True)
+        for rate, page in pages.items():                             # the last frame of each run, to look at
+            data = (page or {}).pop("snapshot", None)
+            if data:
+                (out / f"circuits_x{rate}.png").write_bytes(base64.b64decode(data.split(",", 1)[1]))
+        print(json.dumps({"pages": pages, "checks": checks, "fps_target": CIRCUITS_FPS_TARGET}, indent=1))
         return 0 if all(checks.values()) else 1
     if args.only_solid:
         out.mkdir(parents=True, exist_ok=True)
@@ -731,6 +794,11 @@ def main() -> int:
         solid = run_batch([], False, args, snaps, sent, log_path, "solid.html")                            # S-451: and one more
         report["checks"].update(check_solid(solid))
         report["solid"] = {k: v for k, v in (solid or {}).items() if k != "kept"}
+        if args.circuits:                                                                                  # S-483: and the Night light, at normal speed
+            circuits = run_circuits(args, 1)
+            (circuits or {}).pop("snapshot", None)
+            report["circuits"] = circuits
+            report["checks"].update(check_circuits(circuits, 1))
     report["checks"].update(check_sources(report.get("ready")))
     if not args.skip_scenarios:
         report["checks"].update(check_capabilities(report.get("ready"), report["checks"]))
