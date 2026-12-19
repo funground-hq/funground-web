@@ -24,6 +24,7 @@ const flags = process.argv.flatMap((value, i) => (process.argv[i - 1] === "--fla
 const url = argument("--url");
 const hfDir = argument("--hf-dir");
 const timeoutSeconds = Number(argument("--timeout", "900"));
+const cpuThrottle = Number(argument("--cpu-throttle", "1"));           // 4: Chrome's "4x slowdown", as in its developer tools (S-482)
 const aliases = process.argv.flatMap((value, i) => (process.argv[i - 1] === "--hf-alias" ? [value.split("=")] : []));
 
 const browser = await chromium.launch({
@@ -61,10 +62,19 @@ context.on("response", (response) => {
 
 await context.grantPermissions(["camera"], { origin: new URL(url).origin });     // Chrome's fake camera, as its flag supplies
 const page = await context.newPage();
+if (cpuThrottle > 1) await slowDown(context, page, cpuThrottle);
 await page.exposeFunction("setHuggingFace", (value) => { mode = value; });
 await page.exposeFunction("requestsSoFar", () => requests);
 page.on("console", (message) => { if (message.type() === "error") console.error(`page: ${message.text()}`.slice(0, 300)); });
 await page.goto(url);
+
+// Slows the page's main thread by `rate` (Emulation.setCPUThrottlingRate): Chrome's "4x slowdown". Chrome offers it for pages only:
+// sent to a worker it answers "Operation is only supported for pages, not workers" (S-482, tried 19 December 2026), so Python, which
+// runs in a worker, is not slowed. The page can show this: tests/runner/physics.html times the same loop on both threads.
+async function slowDown(context, page, rate) {
+  const session = await context.newCDPSession(page);
+  await session.send("Emulation.setCPUThrottlingRate", { rate });
+}
 
 const finish = async () => { await browser.close(); process.exit(0); };
 process.stdin.on("end", finish);
