@@ -122,10 +122,11 @@ const ONNXRUNTIME = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/";
 //             packages though the sketch calls no picture function.
 //   physics:  `from funground_physics import World` imports funground-physics (pure Python) on Box2D, which is C compiled for Pyodide, and
 //             Box2D calls it through cffi (S-482). 2D needs no numpy. Both wheels come from our runtime folder.
+const LINE = String.raw`(?:[^\n#\\]|\\\r?\n)*`;                           // the rest of a line of code, going on after a backslash at its end
 const importsLibrary = (name) => [
-  new RegExp(String.raw`\bfrom\s+funground\s+import\s+(?:\([^)]*\b${name}\b|[^\n#]*\b${name}\b)`),   // from funground import camera, ml    (also in brackets)
-  new RegExp(String.raw`\bfrom\s+funground\.${name}\s+import\b`), new RegExp(String.raw`\bimport\s+funground\.${name}\b`),
-  new RegExp(String.raw`\b(?:from|import)\s+funground_${name}\b`),
+  new RegExp(String.raw`\bfrom\s+funground\s+import\s+(?:\([^)]*|${LINE})\b${name}\b`),   // from funground import camera, ml    (also in brackets)
+  new RegExp(String.raw`\bfrom\s+funground[._]${name}\b`),                              // from funground_physics import World
+  new RegExp(String.raw`\bimport\s${LINE}\bfunground[._]${name}\b`),                    // import math, funground_physics as physics
 ];
 const ON_DEMAND = [
   { packages: ["pygame-ce", "pillow"], calls: ["load_image", "load_clip", "get", "load_pixels", "update_pixels", "filter", "apply_filter", "resize", "mask", "remove_color", "remove_background", "outline", "tint", "spectrogram"] },
