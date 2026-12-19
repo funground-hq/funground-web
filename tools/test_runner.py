@@ -3,7 +3,12 @@ r"""Test the browser runner in headless Chrome (story S-153).
     C:\Projects\playground\.venv\Scripts\python.exe tools/test_runner.py --funground C:\Projects\playground-0.2 [--profile DIR] [--dpr 2]
     ... --only-stop   (only the stop pages of S-241: a busy sketch with and without the isolation headers, about 2 minutes)
     ... --only-solid   (only S-451's page: the solid library and its gallery examples)
+    ... --only-physics --physics DIR [--cpu-throttle 1]   (only S-482's pages: funground-physics' examples in Play, and their speeds)
+    ... --only-downloads   (only downloads.html: the libraries loaded on demand, with their downloads failing, about 30 s)
     ... --only-first-start   (only S-432's page: the very first sketch stopped while it starts, about 30 s)
+
+Every form needs --funground. With --physics DIR the whole run has the physics pages too. The pages of S-482 are opened by
+tools/chrome_page.mjs, which needs Node and playwright-core.
 
 Needs runner/runtime/ (tools/build_runtime.py). A localhost server (this script) serves the repository, counts the
 bytes it sends, hands tests/runner/test.html its list of cases, and receives the page's report and the canvas
@@ -48,6 +53,8 @@ FLAGS = ["--no-first-run", "--no-default-browser-check", "--disable-renderer-bac
          "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows"]
 TYPES = {".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json",
          ".py": "text/plain", ".whl": "application/zip", ".jpg": "image/jpeg", ".svg": "image/svg+xml"}
+PHYSICS_EXAMPLES = ("01_falling_ball", "05_bridge", "08_pinball")      # S-482: run unchanged, from the funground-physics checkout
+NODE = os.environ.get("NODE", r"C:\sw\nodejs\node.exe")
 FRAMES = 30                                                   # the golden frame of a sketch (tests/conftest.py run_sketch)
 
 # How far a frame may differ from its golden, for the sketches that cannot be exact. A pixel's difference is its largest
@@ -132,8 +139,10 @@ ISOLATION_HEADERS = {"Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-
                      "Cross-Origin-Resource-Policy": "cross-origin"}
 
 
-def serve(cases: list[dict], snaps: Path, box: dict, done: threading.Event, sent: dict, requests: list[str], extra_headers: dict | None = None):
-    """`requests` gets one entry per request, "GET /path"; the page asks for the ones since a mark. `extra_headers` go on every GET."""
+def serve(cases: list[dict], snaps: Path, box: dict, done: threading.Event, sent: dict, requests: list[str], extra_headers: dict | None = None,
+          folders: dict[str, Path] | None = None):
+    """`requests` gets one entry per request, "GET /path"; the page asks for the ones since a mark. `extra_headers` go on every GET.
+    `folders` serves other folders beside the repository, each under its URL folder: {"/physics/": <a funground-physics checkout>}."""
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"                           # keep-alive: a closed connection can cut a large body short
 
@@ -147,8 +156,9 @@ def serve(cases: list[dict], snaps: Path, box: dict, done: threading.Event, sent
                 self.reply(json.dumps(requests[since + 1:]).encode(), ".json")
                 return
             requests.append(f"GET {path}")
-            target = Path(os.path.normpath(REPO / path.lstrip("/")))      # not resolve(): runner/runtime may be a link to a built runtime elsewhere
-            if REPO not in target.parents or not target.is_file():
+            prefix, root = next(((p, folder) for p, folder in (folders or {}).items() if path.startswith(p)), ("/", REPO))
+            target = Path(os.path.normpath(root / path.removeprefix(prefix).lstrip("/")))      # not resolve(): runner/runtime may be a link to a built runtime elsewhere
+            if root not in target.parents or not target.is_file():
                 self.send_error(404)
                 return
             data = target.read_bytes()
@@ -600,6 +610,92 @@ def check_solid(page: dict | None) -> dict[str, bool]:
     return checks
 
 
+def git_commit(checkout: Path) -> str:
+    return subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def check_physics(page: dict, commit: str) -> dict[str, bool]:
+    """S-482: a sketch without physics downloads nothing of it and has no numpy; a 3D sketch is told that Play has 2D only; each physics
+    example runs unchanged with the mouse and keys working; the first load asks for the two wheels and cffi, and for no numpy. *commit*
+    is the funground-physics checkout's: the runtime's manifest must name it."""
+    manifest = json.loads((REPO / "runner" / "runtime" / "manifest.json").read_text(encoding="utf-8"))
+    checks = {"physics: the manifest names the commit funground-physics was built from": manifest.get("funground-physics", {}).get("commit") == commit}
+    plain = page["plain"]
+    if plain is None or plain.get("fatal"):
+        checks["physics: the plain page finished"] = False
+    else:
+        ours = lambda r: any(w in r for w in ("box2d", "funground_physics", "cffi"))
+        three = plain["three"]
+        checks["physics: a sketch without physics downloads none of it and has no numpy"] = (
+            plain["ok"] and not any(ours(r) for r in plain["requests"]) and "numpy False" in plain["output"])
+        checks["physics: a 3D sketch is told, with no advice to install anything, that 3D does not run in Play yet"] = (
+            not three["ok"] and "3D physics does not run in Play yet" in three["output"] and "pip" not in three["output"])
+    for run in page["runs"]:
+        name = f"physics: {run['name']}" + (f" with the page {run['throttle']}x slower" if run["throttle"] != 1 else "")
+        checks[f"{name} runs and draws"] = bool(run.get("ok")) and not run.get("fatal") and run["fps"] > 0
+        if run["throttle"] != 1 or not checks[f"{name} runs and draws"]:
+            continue
+        asked = run["requests"]
+        checks[f"{name} loads Box2D and funground-physics and no numpy"] = (
+            any("box2d_python" in r for r in asked) and any("funground_physics" in r for r in asked) and not any("numpy" in r for r in asked))
+        for kind, worked in run["input"].items():
+            if kind in ("click", "key"):
+                checks[f"{name}: the {kind} works"] = worked
+    return checks
+
+
+def check_downloads(page: dict | None) -> dict[str, bool]:
+    """S-482: for each library loaded on demand: every form of its import is seen; a download that fails gives the learner one plain
+    sentence; a sketch stopped before its download failed leaves the next one alone; and the sketch runs once the files can be had."""
+    if page is None or page.get("fatal"):
+        return {"downloads: the page finished": False}
+    sentence = "This sketch needs files that could not be downloaded. Check your internet connection, then run it again."
+    checks = {"downloads: there are libraries": len(page["libraries"]) > 0}
+    for library in page["libraries"]:
+        name = f"downloads: {library['name']}"
+        for failed in library["failed"]:
+            checks[f"{name}: without {failed['file']}, {failed['line']!r} gives one plain sentence"] = not failed["ok"] and failed["output"] == sentence
+        checks[f"{name}: a stopped sketch whose download fails leaves the next sketch running"] = (
+            library["next"]["refused"] and library["next"]["ok"] and library["next"]["running"] and library["next"]["output"] == "")
+        checks[f"{name}: it runs once the files can be downloaded"] = library["again"]["ok"] and library["again"]["output"] == "loaded"
+    return checks
+
+
+def run_chrome_page(page: str, timeout: int, cpu_throttle: int = 1, folders: dict[str, Path] | None = None) -> dict | None:
+    """One Chrome start by tools/chrome_page.mjs (Playwright), for a page of tests/runner that needs what that script can do: every request
+    the page and its workers make, failing downloads, a slowed page. *page* may have a query, *folders* are serve()'s. Returns the page's
+    report; None if there was none within *timeout* seconds or the script ended early (its errors are on stderr)."""
+    box: dict = {}
+    done = threading.Event()
+    server = serve([], REPO / "tests" / "out", box, done, {}, [], folders=folders)
+    command = [NODE, str(REPO / "tools" / "chrome_page.mjs"), "--url", f"http://127.0.0.1:{server.server_port}/tests/runner/{page}",
+               "--timeout", str(timeout), "--cpu-throttle", str(cpu_throttle)]
+    node = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    print(f"node pid {node.pid}: {page} x{cpu_throttle}", file=sys.stderr, flush=True)
+    try:
+        while not done.wait(1) and node.poll() is None:            # the script ends by itself after its --timeout
+            pass
+    finally:
+        node.stdin.close()                                         # it closes Chrome and ends when its input does
+        try:
+            node.wait(30)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(node.pid)], capture_output=True)
+        server.shutdown()
+    return box.get("report")
+
+
+def run_physics(args, cpu_throttles: list[int]) -> tuple[dict, dict[str, bool]]:
+    """S-482: the plain page, then each example at each CPU slowdown, a Chrome each; the mouse and keys are tried at normal speed."""
+    folders = {"/physics/": args.physics.resolve()}
+    page = {"plain": run_chrome_page("physics.html?mode=plain", args.timeout, folders=folders), "runs": []}
+    for name in args.example or PHYSICS_EXAMPLES:
+        for rate in cpu_throttles:
+            query = f"mode=example&name={name}&input={int(rate == 1)}&seconds={args.seconds}&worker=1"
+            page["runs"].append({"name": name, "throttle": rate, **(run_chrome_page(f"physics.html?{query}", args.timeout, rate, folders) or {})})
+    return page, check_physics(page, git_commit(args.physics))
+
+
 def run_batch(cases: list[dict], scenarios: bool, args, snaps: Path, sent: dict, log_path: Path,
               page: str = "test.html", extra_headers: dict | None = None) -> dict | None:
     """One Chrome start: its page runs these cases (and the scenarios if asked) and posts one report; None on timeout."""
@@ -642,6 +738,13 @@ def main() -> int:
                         help="only stop_often.html (funground #27): an ordinary sketch stopped at random moments, isolated")
     parser.add_argument("--only-first-start", action="store_true",
                         help="only first_start.html (S-432): the very first sketch stopped while it starts, not isolated")
+    parser.add_argument("--only-physics", action="store_true", help="only physics.html (S-482): the funground-physics examples; needs --physics")
+    parser.add_argument("--only-downloads", action="store_true", help="only downloads.html (S-482): the libraries loaded on demand, with failing downloads")
+    parser.add_argument("--physics", type=Path, help="the funground-physics checkout the runtime was built with: its examples are run too")
+    parser.add_argument("--example", action="append", help="physics: only this example (name without .py); repeatable")
+    parser.add_argument("--cpu-throttle", type=int, action="append",
+                        help="with --only-...: run at this CPU slowdown of the page; repeatable (default 1 and 4)")
+    parser.add_argument("--seconds", type=int, default=6, help="physics: how long frames are counted for each example")
     parser.add_argument("--only-solid", action="store_true", help="only solid.html (S-451): the solid library and its gallery examples")
     parser.add_argument("--only-interrupt-tojs", action="store_true",
                         help="only interrupt_tojs.html (funground #27): what Pyodide raises when the stop signal lands in toJs()")
@@ -649,6 +752,17 @@ def main() -> int:
 
     runtime = REPO / "runner" / "runtime"
     out = REPO / "tests" / "out"
+    if args.only_physics:
+        if not args.physics:
+            parser.error("--only-physics needs --physics")
+        page, checks = run_physics(args, args.cpu_throttle or [1, 4])
+        print(json.dumps({"page": page, "checks": checks}, indent=1))
+        return 0 if all(checks.values()) else 1
+    if args.only_downloads:
+        page = run_chrome_page("downloads.html", args.timeout)
+        checks = check_downloads(page)
+        print(json.dumps({"page": page, "checks": checks}, indent=1))
+        return 0 if all(checks.values()) else 1
     if args.only_interrupt_tojs:
         out.mkdir(parents=True, exist_ok=True)
         log_path = out / "chrome.log"
@@ -731,6 +845,11 @@ def main() -> int:
         solid = run_batch([], False, args, snaps, sent, log_path, "solid.html")                            # S-451: and one more
         report["checks"].update(check_solid(solid))
         report["solid"] = {k: v for k, v in (solid or {}).items() if k != "kept"}
+        report["downloads"] = run_chrome_page("downloads.html", args.timeout)                              # S-482: failing downloads
+        report["checks"].update(check_downloads(report["downloads"]))
+        if args.physics:                                                                                   # S-482: and the physics pages
+            report["physics"], checks = run_physics(args, [1])
+            report["checks"].update(checks)
     report["checks"].update(check_sources(report.get("ready")))
     if not args.skip_scenarios:
         report["checks"].update(check_capabilities(report.get("ready"), report["checks"]))

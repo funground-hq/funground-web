@@ -1,0 +1,112 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>funground runner: physics</title>
+<body>
+<canvas id="canvas" width="200" height="200"></canvas>
+<script type="module">
+// Driven by tools/test_runner.py --only-physics (S-482, 2D physics in Play). One Python per page, as in Play.
+//   ?mode=plain          a sketch without physics: nothing of physics is downloaded, and numpy is not there; then a 3D sketch, for its message
+//   ?mode=example&name=  a funground-physics example, unchanged (from the checkout): the downloads of its start, the time to its
+//                        first frame, frames a second over a few seconds, then (input=1) a click and keys, seen in the pixels
+//   &worker=1            first, how long a fixed piece of work takes in a worker (shows whether the CPU slowdown reaches workers)
+import { createRunner } from "/runner/runner.js";
+
+const query = new URLSearchParams(location.search);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const post = (path, body) => fetch(path, { method: "POST", body });
+const canvas = document.getElementById("canvas");
+const report = { mode: query.get("mode") };
+const SECONDS = Number(query.get("seconds") ?? 6);                  // how long frames are counted
+
+const workerWork = () => new Promise((resolve) => {
+  const code = "const t = performance.now(); let x = 0; for (let i = 0; i < 4e7; i++) x += i % 7; postMessage(performance.now() - t);";
+  const worker = new Worker(URL.createObjectURL(new Blob([code])));
+  worker.onmessage = (e) => { worker.terminate(); resolve(Math.round(e.data)); };
+});
+const mainWork = () => { const t = performance.now(); let x = 0; for (let i = 0; i < 4e7; i++) x += i % 7; return Math.round(performance.now() - t); };
+const urls = async () => (await window.requestsSoFar()).map((r) => r.url);       // every request the page and its workers made (chrome_page.mjs)
+
+try {
+  if (query.get("worker") === "1") { await sleep(500); report.calibration = { workerMs: await workerWork(), mainMs: mainWork() }; }
+  let frames = 0, output = [];
+  const t0 = performance.now();
+  const runner = await createRunner({ canvas, baseUrl: new URL("/runner/", location.href), reuse: true,
+    output: (text) => output.push(text), onFrame: (n) => { frames = n; } });
+  report.createMs = Math.round(performance.now() - t0);
+  const before = (await urls()).length;
+  const run = async (source, filename) => {
+    frames = 0;
+    const started = performance.now();
+    const result = await runner.run(source, { filename });
+    const until = performance.now() + 120000;
+    while (result.ok && frames === 0 && performance.now() < until) await sleep(5);
+    return { ok: result.ok, firstFrameMs: Math.round(performance.now() - started) };
+  };
+
+  if (report.mode === "plain") {
+    const result = await run(`import importlib.util
+import funground as f
+print("numpy", importlib.util.find_spec("numpy") is not None)
+f.size(100, 100)
+f.background("white")
+f.show()
+`, "plain.py");
+    Object.assign(report, result, { output: output.join(""), requests: (await urls()).slice(before) });
+    output = [];
+    const three = await run("from funground_physics.three import World\nworld = World()\n", "three.py");
+    report.three = { ...three, output: output.join("") };
+  } else {
+    const name = query.get("name");
+    const source = await (await fetch(`/physics/examples/${name}.py`)).text();
+    const result = await run(source, `${name}.py`);
+    Object.assign(report, result, { requests: (await urls()).slice(before), output: output.join("").slice(-400) });
+    // frames a second, over a window after the first frame
+    const f0 = frames, t = performance.now();
+    await sleep(SECONDS * 1000);
+    report.fps = Math.round((frames - f0) / ((performance.now() - t) / 1000) * 10) / 10;
+    if (query.get("input") === "1") report.input = await checkInput(name);
+  }
+  await runner.stop();
+} catch (error) {
+  report.fatal = String(error.stack ?? error);
+}
+await post("/result", JSON.stringify(report));
+
+// What the sketch drew at (x, y), as [r, g, b]
+function pixel(x, y) {
+  const scale = canvas.width / canvas.clientWidth;
+  const d = canvas.getContext("2d").getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1).data;
+  return [d[0], d[1], d[2]];
+}
+function differs(a, b) { return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) > 90; }
+
+// A click, a key, held keys: each changes the picture where the example puts its answer. Events are the ones a visitor's mouse and
+// keyboard make (as test.html sends them), at logical pixels of the sketch.
+async function checkInput(name) {
+  const box = canvas.getBoundingClientRect();
+  const at = (x, y, buttons = 0) => ({ clientX: box.left + x * box.width / canvas.clientWidth, clientY: box.top + y * box.height / canvas.clientHeight,
+    pointerId: 1, bubbles: true, button: 0, buttons });
+  const move = (x, y) => canvas.dispatchEvent(new PointerEvent("pointermove", at(x, y)));
+  const click = (x, y) => { move(x, y); canvas.dispatchEvent(new PointerEvent("pointerdown", at(x, y, 1))); canvas.dispatchEvent(new PointerEvent("pointerup", at(x, y))); };
+  const key = (type, k, code) => canvas.dispatchEvent(new KeyboardEvent(type, { key: k, keyCode: code, bubbles: true }));
+  const result = {};
+  if (name === "01_falling_ball") {                  // a click drops a ball (20 to 60 pixels wide) where it lands
+    const [x, y] = [60, 100];
+    result.before = pixel(x, y); click(x, y); await sleep(150); result.after = pixel(x, y);
+    result.click = differs(result.before, result.after);
+  } else if (name === "05_bridge") {                 // a click drops a crate; the key w drops a weight (46 pixels wide) at the mouse
+    const [x, y] = [40, 40], [wx, wy] = [700, 40];
+    result.before = pixel(x, y); click(x, y); await sleep(150); result.after = pixel(x, y);
+    result.click = differs(result.before, result.after);
+    move(wx, wy); await sleep(50);
+    result.keyBefore = pixel(wx, wy); key("keydown", "w", 87); key("keyup", "w", 87); await sleep(150); result.keyAfter = pixel(wx, wy);
+    result.key = differs(result.keyBefore, result.keyAfter);
+  } else if (name === "08_pinball") {                // holding the left arrow raises the left flipper to where its tip was clear
+    const [x, y] = [208, 528];
+    result.keyBefore = pixel(x, y); key("keydown", "ArrowLeft", 37); await sleep(500); result.keyAfter = pixel(x, y);
+    key("keyup", "ArrowLeft", 37); await sleep(500); result.keyReleased = pixel(x, y);
+    result.key = differs(result.keyBefore, result.keyAfter) && !differs(result.keyBefore, result.keyReleased);
+  }
+  return result;
+}
+</script>
