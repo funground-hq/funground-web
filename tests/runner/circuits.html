@@ -7,7 +7,7 @@
 // Driven by tools/test_runner.py --only-circuits (S-483, circuits in Play). One Python throughout, as in Play.
 // 1. A sketch without circuits: nothing of circuits or Repath is asked for.
 // 2. The Night light of funground-circuits, unchanged: its first run with its downloads, the frames a second, then the
-//    light slider dragged to dark and back with pointer events, the LED card read from the pixels (the LED switches).
+//    light slider dragged to dark and back with pointer events, the LED's glow read from the pixels (the LED switches).
 // 3. The same sketch again: nothing more is downloaded.
 // The page also times how long Python takes to be ready, and a fixed loop of Python: with Chrome's CPU slowed
 // (tools/chrome_page.mjs --cpu-throttle) the loop shows whether the Python worker was slowed too (Chrome slows only the page).
@@ -19,11 +19,26 @@ const requests = async () => (await (await fetch("/requests.json")).json()).filt
 const report = {};
 const canvas = document.getElementById("canvas");
 
-// The Night light's cards (funground-circuits bench.py, a 960 x 600 sketch): the light sensor's card and its slider track, and
-// the LED's card, in sketch pixels.
-const SENSOR = { x: 16, y: 56, w: 196, h: 124 }, LED = { x: 16, y: 192, w: 196, h: 124 };
-const track = (t) => ({ x: SENSOR.x + 10 + t * (SENSOR.w - 20), y: SENSOR.y + SENSOR.h - 10 });
-
+// The Night light (funground-circuits bench.py, S-506: a diagram on the left, the parts list on the right of a 960 x 600
+// sketch). The light sensor's slider is in its row of the list, and the row moves down when it is pointed at (that row
+// then says what the part is doing), so the page finds the slider's handle by its colour (bench._slider draws it
+// (90, 120, 200)) in the list, and the track by its colour (210, 205, 195) along the handle's row of pixels.
+const LIST_X = 690;            // the list starts at about here (bench.LIST_WIDTH 250 beside the diagram); the diagram is left of it
+const handle = () => {
+  const { data, width, height } = canvas.getContext("2d").getImageData(LIST_X, 0, canvas.width - LIST_X, canvas.height);
+  let n = 0, sy = 0;
+  for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i] - 90) < 12 && Math.abs(data[i + 1] - 120) < 12 && Math.abs(data[i + 2] - 200) < 12) { n++; sy += Math.floor(i / 4 / width); }
+  if (n < 20) throw new Error("the light slider's handle is not in the parts list");
+  const y = Math.round(sy / n);
+  const row = canvas.getContext("2d").getImageData(LIST_X, y, width, 1).data;
+  let x0 = width, x1 = -1;
+  for (let i = 0; i < width; i++) {
+    if (Math.abs(row[i * 4] - 210) < 8 && Math.abs(row[i * 4 + 1] - 205) < 8 && Math.abs(row[i * 4 + 2] - 195) < 8) { x0 = Math.min(x0, i); x1 = Math.max(x1, i); }
+  }
+  return { y, x0: LIST_X + x0, x1: LIST_X + x1 };
+};
+// A point at t (0 to 1) along the slider's track, now.
+const track = (t) => { const h = handle(); return { x: h.x0 - 1 + t * (h.x1 - h.x0 + 2), y: h.y }; };
 try {
   let out = [], frames = 0;
   const opened = performance.now();
@@ -59,9 +74,12 @@ try {
     const box = canvas.getBoundingClientRect();
     canvas.dispatchEvent(new PointerEvent(kind, { clientX: box.left + p.x * box.width / canvas.width, clientY: box.top + p.y * box.height / canvas.height, button: 0, buttons, bubbles: true }));
   };
-  // How much of the LED card is lit yellow: the pixels of the LED's glow, not of its dull body or the card's paper.
+  // How much of the LED's glow is lit yellow: the pixels of the glow, not of its dull body or the paper. Only a box round the LED
+  // is read: the highlight of the part pointed at and the chart's "LED1 on" band are yellow too (LED1 is at (534, 211) in the
+  // Night light's diagram, bench.py's layout; the glow reaches about 30 pixels from it).
+  const LED_AT = { x: 534, y: 211, r: 30 };
   const lit = () => {
-    const { data } = canvas.getContext("2d").getImageData(LED.x, LED.y, LED.w, LED.h);
+    const { data } = canvas.getContext("2d").getImageData(LED_AT.x - LED_AT.r, LED_AT.y - LED_AT.r, 2 * LED_AT.r, 2 * LED_AT.r);
     let n = 0;
     for (let i = 0; i < data.length; i += 4) if (data[i] > 200 && data[i + 1] > 160 && data[i + 2] < 110) n++;
     return n;
@@ -102,6 +120,7 @@ f.show()
     report.first.fps = await fps(4000);
     const start = lit();
     pointer("pointermove", track(0.62), 0);                       // 300 lux: the track's handle is there
+    await afterFrames(3);                                        // the part is pointed at: its row moves down, the slider with it
     pointer("pointerdown", track(0.62), 1);
     pointer("pointermove", track(0.25), 1);                       // about 10 lux: dark
     await afterFrames(10);
@@ -110,6 +129,7 @@ f.show()
     pointer("pointerup", track(0.25), 0);
     await afterFrames(5);
     pointer("pointermove", track(0.62), 0);
+    await afterFrames(3);                                        // the part is pointed at: its row moves down, the slider with it
     pointer("pointerdown", track(0.62), 1);
     pointer("pointermove", track(0.9), 1);                        // bright again
     await afterFrames(10);
