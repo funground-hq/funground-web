@@ -19,6 +19,10 @@ Standard library only; nothing is installed. It writes, under runner/runtime/ (g
     examples/      the checkout's gallery, Session 1, course, lesson and make examples, with an index.json, for demo.html and Play
     wheels/funground_ml-*.whl  funground-ml (S-232), built from the checkout's ml/ folder: pure Python, role "funground-ml".
                    worker.js installs it, without its dependencies, only for a sketch that imports ml (ON_DEMAND)
+    wheels/funground_solid-*.whl  funground-solid (S-451), built from the checkout's solid/ folder: pure Python, role
+                   "funground-solid". worker.js installs it only for a sketch that imports solid, with the next one
+    wheels/manifold3d-*.whl  the engine funground-solid uses, from the funground-manifold-wasm release, at the SHA-256 in
+                   SOLID_ENGINE, role "manifold3d"; its licences are in licences/, role "licence"
     models.json    the model files funground-ml uses (address, size, SHA-256, and which two make each task), written from
                    ml/funground_ml/_models.py, so that the browser and the desktop check the same files; role "models"
     manifest.json  every file with its role, size and SHA-256; worker.js installs the wheels it lists
@@ -61,6 +65,14 @@ C_WHEELS = ("pycairo", "uharfbuzz", "skia_pathops")            # name prefixes o
 DEPENDENCIES = {
     "svgelements-1.9.6-py2.py3-none-any.whl": "8a5cf2cc066d98e713d5b875b1d6e5eeb9b92e855e835ebd7caab2713ae1dcad",
     "pypdf-6.20.0-py3-none-any.whl": "f003fc2014814d264fe7dd3f9d435c158e23e1a85a2233f87a0a2d6d21c914ad",
+}
+# The engine of the solid library (S-451): manifold3d built for Pyodide, at one exact release (S-449), each file with its
+# SHA-256. The licences go beside it: the wheel is compiled from manifold (Apache-2.0) and nanobind (BSD-3-Clause).
+SOLID_RELEASE = "https://github.com/funground-hq/funground-manifold-wasm/releases/download/v0.1.0/"
+SOLID_ENGINE = {
+    "wheels/manifold3d-4.0.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl": "f2daf44dce119e47b39b0cd847add995d496f2cf4871333757c2f3134b97ccf3",
+    "licences/LICENSE-manifold3d-Apache-2.0.txt": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "licences/LICENSE-nanobind-BSD-3-Clause.txt": "f305091a4e57805870b217a28ea4b1f16610eece8457d2370f822a9696b75836",
 }
 ZIP_TIME = (2026, 1, 1, 0, 0, 0)                               # fixed, so the same source gives the same wheel
 FONT_SUFFIXES = (".ttf", ".otf", ".ttc")                       # the bundled fonts: left out of the wheel, served from fonts/
@@ -136,6 +148,25 @@ def dependency_wheels(out: Path, offline: bool) -> list[Path]:
         if sha256(target.read_bytes()) != digest:
             target.unlink()
             raise SystemExit(f"{name}: SHA-256 does not match DEPENDENCIES")
+        found.append(target)
+    return found
+
+
+def solid_engine(out: Path, offline: bool) -> list[Path]:
+    """manifold3d's wheel and its licences (SOLID_ENGINE) under *out*, each checked against its pinned SHA-256. An existing
+    file with the right hash is kept."""
+    found = []
+    for name, digest in SOLID_ENGINE.items():
+        target = out / name
+        if not (target.exists() and sha256(target.read_bytes()) == digest):
+            if offline:
+                raise SystemExit(f"{name} is missing or differs from SOLID_ENGINE: build once without --offline")
+            print(f"downloading {target.name}")
+            data = fetch(SOLID_RELEASE + target.name)
+            if sha256(data) != digest:
+                raise SystemExit(f"{target.name}: SHA-256 does not match SOLID_ENGINE")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
         found.append(target)
     return found
 
@@ -335,7 +366,7 @@ def main() -> None:
     if examples.exists():
         shutil.rmtree(examples)
     examples.mkdir()
-    for old in [*wheels.glob("funground-*.whl"), *wheels.glob("funground_ml-*.whl")]:
+    for old in [*wheels.glob("funground-*.whl"), *wheels.glob("funground_ml-*.whl"), *wheels.glob("funground_solid-*.whl")]:
         old.unlink()
     ml = (args.ml or root / "ml").resolve()
 
@@ -343,6 +374,8 @@ def main() -> None:
     dependencies = dependency_wheels(wheels, args.offline)
     fg_wheel = build_funground_wheel(root, wheels)
     ml_wheel = build_funground_wheel(ml, wheels, licences=("LICENSE",), licence_root=root)
+    solid_wheel = build_funground_wheel(root / "solid", wheels, licences=("LICENSE",), licence_root=root)
+    engine = solid_engine(out, args.offline)
     models_table = write_models_table(ml, out)
     count = copy_examples(root, examples)
     fonts = copy_fonts(root, out / "fonts")
@@ -356,11 +389,14 @@ def main() -> None:
     files += [{"name": f"wheels/{w.name}", "role": "dependency", "size": w.stat().st_size, "sha256": sha256(w.read_bytes())} for w in dependencies]
     files.append({"name": f"wheels/{fg_wheel.name}", "role": "funground", "size": fg_wheel.stat().st_size, "sha256": sha256(fg_wheel.read_bytes())})
     files.append({"name": f"wheels/{ml_wheel.name}", "role": "funground-ml", "size": ml_wheel.stat().st_size, "sha256": sha256(ml_wheel.read_bytes())})
+    files.append({"name": f"wheels/{solid_wheel.name}", "role": "funground-solid", "size": solid_wheel.stat().st_size, "sha256": sha256(solid_wheel.read_bytes())})
+    files += [{"name": f.relative_to(out).as_posix(), "role": "manifold3d" if f.suffix == ".whl" else "licence",
+               "size": f.stat().st_size, "sha256": sha256(f.read_bytes())} for f in engine]
     files.append({"name": models_table.name, "role": "models", "size": models_table.stat().st_size, "sha256": sha256(models_table.read_bytes())})
     files += [{"name": f"fonts/{f.name}", "role": "font", "font": f.name[:-len(FONT_URL_SUFFIX)], "size": f.stat().st_size,
                "sha256": sha256(f.read_bytes())} for f in fonts]
     files.append({"name": completions.name, "role": "completions", "size": completions.stat().st_size, "sha256": sha256(completions.read_bytes())})
-    manifest = {"funground": git_state(root), "release": RELEASE, "files": files, "examples": count}
+    manifest = {"funground": git_state(root), "release": RELEASE, "solid_release": SOLID_RELEASE, "files": files, "examples": count}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     for f in files:
         print(f"{f['size']:>9,}  {f['name']}")

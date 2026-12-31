@@ -2,6 +2,7 @@ r"""Test the browser runner in headless Chrome (story S-153).
 
     C:\Projects\playground\.venv\Scripts\python.exe tools/test_runner.py --funground C:\Projects\playground-0.2 [--profile DIR] [--dpr 2]
     ... --only-stop   (only the stop pages of S-241: a busy sketch with and without the isolation headers, about 2 minutes)
+    ... --only-solid   (only S-451's page: the solid library and its gallery examples)
     ... --only-first-start   (only S-432's page: the very first sketch stopped while it starts, about 30 s)
 
 Needs runner/runtime/ (tools/build_runtime.py). A localhost server (this script) serves the repository, counts the
@@ -24,6 +25,7 @@ import base64
 import gzip
 import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -33,7 +35,9 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 from PIL import Image
@@ -556,6 +560,46 @@ def check_first_start(page: dict | None) -> dict[str, bool]:
     }
 
 
+def mesh_is_closed(data: bytes) -> bool:
+    """Whether every mesh in a 3MF file is a closed solid facing outward, as a slicer needs: each edge of each triangle is
+    met by exactly one other triangle, which runs along it the other way, and the volume is positive."""
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        models = [ET.fromstring(package.read(name)) for name in package.namelist() if name.endswith(".model")]
+    meshes = [mesh for model in models for mesh in model.findall(".//{*}mesh")]
+    for mesh in meshes:
+        points = [tuple(float(v.get(axis)) for axis in "xyz") for v in mesh.findall(".//{*}vertex")]
+        triangles = [tuple(int(t.get(corner)) for corner in ("v1", "v2", "v3")) for t in mesh.findall(".//{*}triangle")]
+        edges = Counter((t[i], t[(i + 1) % 3]) for t in triangles for i in range(3))
+        if any(count != 1 or edges[(b, a)] != 1 for (a, b), count in list(edges.items())):
+            return False
+        volume = 0.0
+        for (ax, ay, az), (bx, by, bz), (cx, cy, cz) in (tuple(points[i] for i in t) for t in triangles):
+            volume += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)
+        if volume <= 0:
+            return False
+    return bool(meshes)
+
+
+def check_solid(page: dict | None) -> dict[str, bool]:
+    """S-451: the solid library loads only for a sketch that imports it, once; its gallery examples run unchanged; what they save is
+    a closed solid with a 3MF type."""
+    if page is None or page.get("fatal"):
+        return {"solid: the page finished": False}
+    saved = {f["name"]: f["type"] for e in page["examples"] for f in e["files"]}
+    checks = {
+        "solid: a sketch without solids asks for no solid wheel and has no numpy":
+            page["plain"]["ok"] and page["plain"]["requests"] == [] and "numpy False" in page["plain"]["output"],
+        "solid: the first sketch with solids loads the two wheels": page["first"]["ok"] and len(page["first"]["requests"]) == 2,
+        "solid: the next run loads nothing": page["again"]["ok"] and page["again"]["requests"] == [],
+        "solid: there are examples": len(page["examples"]) > 0,
+    }
+    checks.update({f"solid: {e['id']} runs and draws": e["ok"] and e["frames"] > 0 for e in page["examples"]})
+    for name in ("name_tag.3mf", "twisted_vase.3mf"):
+        checks[f"solid: {name} is a closed solid"] = (name in page["kept"] and saved[name] == "model/3mf"
+                                                      and mesh_is_closed(base64.b64decode(page["kept"][name])))
+    return checks
+
+
 def run_batch(cases: list[dict], scenarios: bool, args, snaps: Path, sent: dict, log_path: Path,
               page: str = "test.html", extra_headers: dict | None = None) -> dict | None:
     """One Chrome start: its page runs these cases (and the scenarios if asked) and posts one report; None on timeout."""
@@ -598,6 +642,7 @@ def main() -> int:
                         help="only stop_often.html (funground #27): an ordinary sketch stopped at random moments, isolated")
     parser.add_argument("--only-first-start", action="store_true",
                         help="only first_start.html (S-432): the very first sketch stopped while it starts, not isolated")
+    parser.add_argument("--only-solid", action="store_true", help="only solid.html (S-451): the solid library and its gallery examples")
     parser.add_argument("--only-interrupt-tojs", action="store_true",
                         help="only interrupt_tojs.html (funground #27): what Pyodide raises when the stop signal lands in toJs()")
     args = parser.parse_args()
@@ -625,6 +670,16 @@ def main() -> int:
         log_path.write_bytes(b"")
         page = run_batch([], False, args, out, {}, log_path, "first_start.html")
         checks = check_first_start(page)
+        print(json.dumps({"page": page, "checks": checks}, indent=1))
+        return 0 if all(checks.values()) else 1
+    if args.only_solid:
+        out.mkdir(parents=True, exist_ok=True)
+        log_path = out / "chrome.log"
+        log_path.write_bytes(b"")
+        page = run_batch([], False, args, out, {}, log_path, "solid.html")
+        checks = check_solid(page)
+        for name, data in (page or {}).pop("kept", {}).items():       # to open in a slicer
+            (out / name).write_bytes(base64.b64decode(data))
         print(json.dumps({"page": page, "checks": checks}, indent=1))
         return 0 if all(checks.values()) else 1
     if args.only_stop:
@@ -673,6 +728,9 @@ def main() -> int:
         report["checks"].update(check_stop_pages(report["stop_pages"]["isolated"], report["stop_pages"]["plain"]))
         report["first_start"] = run_batch([], False, args, snaps, sent, log_path, "first_start.html")      # S-432: one more start
         report["checks"].update(check_first_start(report["first_start"]))
+        solid = run_batch([], False, args, snaps, sent, log_path, "solid.html")                            # S-451: and one more
+        report["checks"].update(check_solid(solid))
+        report["solid"] = {k: v for k, v in (solid or {}).items() if k != "kept"}
     report["checks"].update(check_sources(report.get("ready")))
     if not args.skip_scenarios:
         report["checks"].update(check_capabilities(report.get("ready"), report["checks"]))

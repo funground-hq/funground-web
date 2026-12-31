@@ -1,0 +1,81 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>funground runner: solids</title>
+<body>
+<canvas id="canvas" width="200" height="200"></canvas>
+<script type="module">
+// Driven by tools/test_runner.py --only-solid (S-451, solids in Play). One Python throughout, as in Play.
+// 1. A sketch without solids: no solid wheel is asked for, and numpy is not there.
+// 2. The name tag, first (with its downloads) and again; then every solid example of the gallery, unchanged.
+// The 3MF files of the name tag and the vase go back in the report, for the script to read as a slicer would.
+import { createRunner } from "/runner/runner.js";
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const post = (path, body) => fetch(path, { method: "POST", body });
+const requests = async () => (await (await fetch("/requests.json")).json()).filter((line) => /solid-|solid_|manifold3d/.test(line) && line.endsWith(".whl"));
+const base64 = (bytes) => { let text = ""; for (const b of bytes) text += String.fromCharCode(b); return btoa(text); };
+const report = { examples: [], kept: {} };
+
+try {
+  let out = [], files = [], frames = 0;
+  const runner = await createRunner({
+    canvas: document.getElementById("canvas"), baseUrl: new URL("/runner/", location.href), reuse: true,
+    output: (text) => out.push(text),
+    onFrame: () => { frames++; },
+    onFile: (file) => files.push(file),
+  });
+  const run = async (source, options) => {
+    out = []; files = []; frames = 0;
+    const started = performance.now();
+    const result = await runner.run(source, options);
+    const ms = Math.round(performance.now() - started);
+    const until = performance.now() + 20000;
+    while (result.ok && frames === 0 && performance.now() < until) await sleep(10);
+    return { ok: result.ok, ms, firstFrameMs: Math.round(performance.now() - started), frames };
+  };
+
+  await post("/mark", "");
+  report.plain = await run(`import importlib.util
+import funground as f
+print("numpy", importlib.util.find_spec("numpy") is not None)
+f.size(100, 100)
+f.background("white")
+f.show()
+`, { filename: "plain.py" });
+  report.plain.output = out.join("");
+  report.plain.requests = await requests();
+  await runner.stop();
+
+  const index = await (await fetch("/runner/runtime/examples/index.json")).json();
+  const solids = index.filter((entry) => entry.id.startsWith("solid-"));
+  const load = async (entry) => {
+    const folder = `/runner/runtime/examples/${entry.source.split("/").slice(0, -1).join("/")}/`;
+    const beside = {};
+    for (const name of entry.files) beside[name] = new Uint8Array(await (await fetch(folder + name)).arrayBuffer());
+    return [await (await fetch(`/runner/runtime/examples/${entry.source}`)).text(), { filename: entry.source.split("/").pop(), files: beside }];
+  };
+  const tag = await load(solids.find((entry) => entry.id === "solid-name_tag"));
+  await post("/mark", "");
+  report.first = await run(...tag);
+  report.first.requests = await requests();
+  const before = frames, t = performance.now();
+  await sleep(3000);
+  report.first.fps = Math.round((frames - before) / (performance.now() - t) * 10000) / 10;
+  await runner.stop();
+  await post("/mark", "");
+  report.again = await run(...tag);
+  report.again.requests = await requests();
+  await runner.stop();
+
+  for (const entry of solids) {
+    const result = await run(...await load(entry));
+    await post("/log", `${entry.id} ${JSON.stringify(result)}`);
+    report.examples.push({ id: entry.id, ...result, files: files.map(({ name, type, bytes }) => ({ name, type, size: bytes.length })), output: result.ok ? undefined : out.join("").slice(-600) });
+    for (const file of files) if (["name_tag.3mf", "twisted_vase.3mf"].includes(file.name)) report.kept[file.name] = base64(file.bytes);
+    await runner.stop();
+  }
+} catch (error) {
+  report.fatal = String(error.stack ?? error);
+}
+await post("/result", JSON.stringify(report));
+</script>
