@@ -18,6 +18,7 @@ const LIBRARIES = [
   { name: "ml", files: ["funground_ml-"] },
   { name: "solid", files: ["/numpy-", "manifold3d-"] },
   { name: "physics", files: ["/cffi-", "box2d_python-"] },
+  { name: "circuits", files: ["funground_circuits-", "repath_wasm.js", "repath_wasm_bg.wasm"] },
 ];
 const IMPORTS = [
   (library) => `import ${library}`,
