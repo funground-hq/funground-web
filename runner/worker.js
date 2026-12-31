@@ -120,10 +120,13 @@ const ONNXRUNTIME = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/";
 //   solids:   `from funground import solid` imports funground-solid, which needs manifold3d (both wheels from our runtime folder)
 //             and numpy (S-451). Its relief() and lithophane() read a picture inside the library, so they need the pictures group's
 //             packages though the sketch calls no picture function.
+//   physics:  `from funground_physics import World` imports funground-physics (pure Python) on Box2D, which is C compiled for Pyodide, and
+//             Box2D calls it through cffi (S-482). 2D needs no numpy. Both wheels come from our runtime folder.
+const LINE = String.raw`(?:[^\n#\\]|\\\r?\n)*`;                           // the rest of a line of code, going on after a backslash at its end
 const importsLibrary = (name) => [
-  new RegExp(String.raw`\bfrom\s+funground\s+import\s+(?:\([^)]*\b${name}\b|[^\n#]*\b${name}\b)`),   // from funground import camera, ml    (also in brackets)
-  new RegExp(String.raw`\bfrom\s+funground\.${name}\s+import\b`), new RegExp(String.raw`\bimport\s+funground\.${name}\b`),
-  new RegExp(String.raw`\b(?:from|import)\s+funground_${name}\b`),
+  new RegExp(String.raw`\bfrom\s+funground\s+import\s+(?:\([^)]*|${LINE})\b${name}\b`),   // from funground import camera, ml    (also in brackets)
+  new RegExp(String.raw`\bfrom\s+funground[._]${name}\b`),                              // from funground_physics import World
+  new RegExp(String.raw`\bimport\s${LINE}\bfunground[._]${name}\b`),                    // import math, funground_physics as physics
 ];
 const ON_DEMAND = [
   { packages: ["pygame-ce", "pillow"], calls: ["load_image", "load_clip", "get", "load_pixels", "update_pixels", "filter", "apply_filter", "resize", "mask", "remove_color", "remove_background", "outline", "tint", "spectrogram"] },
@@ -131,6 +134,7 @@ const ON_DEMAND = [
   { wheels: ["funground-ml"], matches: importsLibrary("ml") },
   { packages: ["numpy"], wheels: ["manifold3d", "funground-solid"], matches: importsLibrary("solid") },
   { packages: ["pygame-ce", "pillow"], calls: ["relief", "lithophane"] },
+  { packages: ["cffi"], wheels: ["box2d-python", "funground-physics"], matches: importsLibrary("physics") },
 ];
 
 // What the sources (the sketch, and the .py files beside it) need: Pyodide packages and wheels of our own, each once.
@@ -834,14 +838,16 @@ async function run({ source, filename, width, height, scale, files, seed, stdin,
   sendNewFiles({ record: true });                                          // what is there now is not the sketch's: only its later writes are sent,
                                                                            // a passed-in file too once the sketch rewrites it (a kept take.gif, S-221)
   const sources = pythonSources(source, files);
-  await loadForSources(sources);                                           // the host's packages the code imports (S-276)
-  await boardFor(sources, boardStatus);                                    // `import serial`: the browser's stand-in for pyserial (S-343)
+  try {
+    await loadForSources(sources);                                         // the host's packages the code imports (S-276)
+    await boardFor(sources, boardStatus);                                  // `import serial`: the browser's stand-in for pyserial (S-343)
+    if (withFunground && thisRun === newestRun) await loadOnDemand(neededFor(sources));
+  } catch (error) {
+    if (thisRun === newestRun) throw error;
+    console.error(error);                                                  // not the next run's error (S-482)
+  }
   if (thisRun !== newestRun) return;                                       // stopped, or another run came, during the waits above
   if (!withFunground) return plainRun({ source, filename, width, height });
-  const needed = neededFor(sources);
-  await py.loadPackage(needed.packages, { messageCallback: console.log, errorCallback: console.error });   // none for most sketches
-  await installWheels(needed.wheels);
-  if (thisRun !== newestRun) return;                                       // and during these two
   const { Session } = py.pyimport("funground.web");
   session = Session(width, height, scale, postFrame, postSound, postMicrophoneRequest, postCameraRequest,
                     fonts.fetchFont, py.toPy(fonts.checks), fetchUrl, postModelsRequest);
@@ -892,10 +898,46 @@ async function check({ source, filename = "main.py", stdin, files, tests }) {
     if (thisRun !== newestRun) return;                                     // stopped meanwhile: the page has had its answer
     answer = JSON.parse(py.globals.get("run_checks")(source, filename, py.toPy(tests.map((test) => test.name)), py.toPy(tests.map((test) => test.code))));
   } catch (error) {
+    if (thisRun !== newestRun) return;                                     // and this error is not the next check's
     answer = { tests: [], output: "", error: String(error.message ?? error) };
   }
   try { flushOutput(); } catch { /* Python itself is broken: the answer says why */ }
   post({ type: "checked", ...answer });
+}
+
+// What a sketch needs (neededFor), loaded before it starts. One load at a time: a sketch stopped while it loads leaves its load
+// going, and the next sketch's waits for it, so nothing is fetched twice. A download that fails gives the learner one sentence (the
+// details are in the console), and the next run tries again. Another kind of thing to load belongs beside installWheels (S-482).
+let lastLoad = Promise.resolve();
+function loadOnDemand({ packages, wheels }) {
+  if (!packages.length && !wheels.length) return undefined;                // most sketches
+  wheels.forEach(runtimeFile);                                             // a runtime built without one says so: no download has failed
+  const load = lastLoad.then(async () => {
+    try {
+      await loadDistributionPackages(packages);
+      await installWheels(wheels);
+    } catch (error) {
+      if (causedByStop(error)) throw error;                                // on an isolated page, Stop interrupts an install too
+      console.error(error);
+      throw new Error("This sketch needs files that could not be downloaded. Check your internet connection, then run it again.");
+    }
+  });
+  lastLoad = load.catch(() => {});
+  return load;
+}
+
+// Packages of the Pyodide distribution. loadPackage does not throw when a download fails: it tells errorCallback and carries on.
+async function loadDistributionPackages(names) {
+  const errors = [];
+  await py.loadPackage(names, { messageCallback: console.log, errorCallback: (text) => errors.push(text) });   // not the learner's output
+  if (errors.length) throw new Error(errors.join("\n"));
+}
+
+// The address of the runtime folder's file with this role in the manifest.
+function runtimeFile(role) {
+  const file = runtimeFolder.manifest.files.find((f) => f.role === role);
+  if (!file) throw new Error(`the runtime has no ${role} file: build it with tools/build_runtime.py`);
+  return new URL(file.name, runtimeFolder.url).href;
 }
 
 // Wheels of our own that a sketch needs (ON_DEMAND), by their role in the manifest, without their dependencies: funground-ml asks
@@ -903,12 +945,7 @@ async function check({ source, filename = "main.py", stdin, files, tests }) {
 async function installWheels(roles) {
   const wanted = roles.filter((role) => !installed.has(role));
   if (!wanted.length) return;
-  const urls = wanted.map((role) => {
-    const file = runtimeFolder.manifest.files.find((f) => f.role === role);
-    if (!file) throw new Error(`the runtime has no ${role} wheel: build it with tools/build_runtime.py`);
-    return new URL(file.name, runtimeFolder.url).href;
-  });
-  py.globals.set("own_wheels", urls);
+  py.globals.set("own_wheels", wanted.map(runtimeFile));
   await py.runPythonAsync("import micropip\nawait micropip.install(list(own_wheels), deps=False)");
   wanted.forEach((role) => installed.add(role));
 }
